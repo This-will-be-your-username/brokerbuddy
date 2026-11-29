@@ -137,20 +137,39 @@ func TestBotAskAI(t *testing.T) {
 	a.setSetting(llmBaseURLKey, srv.URL)
 	a.setSecret(llmAPIKeyKey, "sk-ant-test")
 	a.db.Exec(`DELETE FROM telegram_asked`)
+	webCalls := 0
+	webSearch = func(key string) ([]suggestion, error) {
+		webCalls++
+		return []suggestion{{"Shopping", 58, "Wikipedia", "web"}}, nil
+	}
 	a.tg.ask(context.Background())
 	p, _ := a.tg.pending()
-	kb, _ = json.Marshal(tg.sent[len(tg.sent)-1]["reply_markup"])
-	if !strings.Contains(string(kb), "Ask AI") || !strings.Contains(string(kb), "ai:") {
-		t.Fatalf("Ask AI button expected: %s", kb)
+	q := tg.sent[len(tg.sent)-1]
+	qtext, _ := q["text"].(string)
+	kb, _ = json.Marshal(q["reply_markup"])
+	// With AI set up the question goes straight to the model: its guess is option 1, no Wikipedia lookup.
+	if webCalls != 0 || strings.Contains(qtext, "online lookup") {
+		t.Errorf("no web lookup expected with AI set up (calls=%d): %q", webCalls, qtext)
+	}
+	if !strings.Contains(qtext, "AI suggestion: Groceries (85% sure)") || !strings.Contains(qtext, "supermarket") ||
+		len(p.Options) == 0 || p.Options[0] != "Groceries" {
+		t.Fatalf("AI guess should lead the question: %q %v", qtext, p.Options)
+	}
+	if strings.Contains(string(kb), "Ask AI") {
+		t.Errorf("no Ask AI button once the AI has answered: %s", kb)
+	}
+	if len(f.bodies) != 1 {
+		t.Fatalf("one AI call expected, got %d", len(f.bodies))
 	}
 
+	// Asking again still works for the open question.
 	a.tg.askAI(context.Background(), 555, p.Seq)
 	last := tg.sent[len(tg.sent)-1]
 	text, _ := last["text"].(string)
 	if !strings.Contains(text, "Groceries") || !strings.Contains(text, "85%") || !strings.Contains(text, "supermarket") {
 		t.Fatalf("unexpected AI reply: %q", text)
 	}
-	if msg, _ := json.Marshal(f.bodies[0]["messages"]); !strings.Contains(string(msg), "MYSTERY MART") {
+	if msg, _ := json.Marshal(f.bodies[1]["messages"]); !strings.Contains(string(msg), "MYSTERY MART") {
 		t.Errorf("AI should be asked about the pending transaction: %s", msg)
 	}
 	// Nothing changes until the user picks; then the "Use" button applies it.
@@ -176,5 +195,28 @@ func TestBotAskAI(t *testing.T) {
 	a.tg.askAI(context.Background(), 555, p.Seq)
 	if txt := tg.texts(); !strings.Contains(txt[len(txt)-1], "no open question") {
 		t.Errorf("got %q", txt[len(txt)-1])
+	}
+}
+
+func TestBotAskFallsBackToLookupWhenAIFails(t *testing.T) {
+	a, tg := tgTestApp(t)
+	addTxn(t, a, "u1", "2026-03-01", "MYSTERY MART", 40, "Uncategorized", 0, false, "")
+	f, srv := newFakeLLM(t, "")
+	f.status = 401
+	a.setSetting(llmProviderKey, "anthropic")
+	a.setSetting(llmBaseURLKey, srv.URL)
+	a.setSecret(llmAPIKeyKey, "sk-ant-bad")
+
+	if err := a.tg.ask(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	q := tg.sent[len(tg.sent)-1]
+	text, _ := q["text"].(string)
+	kb, _ := json.Marshal(q["reply_markup"])
+	if !strings.Contains(text, "Groceries") || !strings.Contains(text, "online lookup") || strings.Contains(text, "AI suggestion") {
+		t.Fatalf("should fall back to the web lookup: %q", text)
+	}
+	if !strings.Contains(string(kb), "Ask AI") {
+		t.Errorf("Ask AI button should stay so the user can retry: %s", kb)
 	}
 }

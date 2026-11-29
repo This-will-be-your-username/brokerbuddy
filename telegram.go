@@ -22,8 +22,8 @@ import (
 // Telegram bot: lets you categorise transactions from your phone.
 //
 // Once a day (at the hour chosen in Settings) the bot picks one uncategorised merchant, looks it up
-// (your own history and rules, plus a Wikipedia search of the cleaned merchant name) and messages
-// the configured recipient a short list of suggested categories. A reply of a number, a category
+// (your own history and rules, plus the AI's guess if AI is set up, otherwise a Wikipedia search of
+// the cleaned merchant name) and messages the configured recipient a short list of suggested categories. A reply of a number, a category
 // name or "skip" categorises it (and other uncategorised transactions from the same merchant).
 //
 // It uses long polling, so it works from behind a home router with no open ports and no webhook.
@@ -488,8 +488,22 @@ func (b *telegramBot) ask(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// With AI set up, ask the model straight away instead of the Wikipedia lookup, and offer its
+	// answer first. If it fails, fall back to the lookup (and the Ask AI button to retry).
 	lookedUp := false
-	if web, werr := b.a.webSuggestCached(cand.Key); werr != nil {
+	var ai *llmAnswer
+	if b.a.llmEnabled() {
+		ai = b.aiGuess(ctx, cand, merchant, opts)
+	}
+	if ai != nil {
+		rest := opts
+		opts = []suggestion{{ai.Category, ai.Confidence, "AI", "ai"}}
+		for _, o := range rest {
+			if o.Category != ai.Category {
+				opts = append(opts, o)
+			}
+		}
+	} else if web, werr := b.a.webSuggestCached(cand.Key); werr != nil {
 		log.Println("telegram lookup:", werr) // fall back to local suggestions only
 	} else if len(web) > 0 {
 		opts, lookedUp = mergeSuggestions(opts, web), true
@@ -505,17 +519,44 @@ func (b *telegramBot) ask(ctx context.Context) error {
 	if cand.Count > 1 {
 		fmt.Fprintf(&sb, "%d uncategorised transactions from this merchant, %s in total\n", cand.Count, money(cand.Total))
 	}
-	fmt.Fprintf(&sb, "(%s)\n\nSuggestions:\n", cand.Why)
+	fmt.Fprintf(&sb, "(%s)\n", cand.Why)
+	if ai != nil {
+		fmt.Fprintf(&sb, "\nAI suggestion: %s", ai.Category)
+		if ai.Confidence > 0 {
+			fmt.Fprintf(&sb, " (%d%% sure)", ai.Confidence)
+		}
+		if ai.Reason != "" {
+			sb.WriteString("\n" + ai.Reason)
+		}
+		switch {
+		case ai.Searched != "":
+			sb.WriteString("\nChecked the web: " + ai.Searched + ".")
+		case ai.SearchErr != nil:
+			sb.WriteString("\nThe web search failed, so this is without it.")
+		}
+		sb.WriteString("\n")
+	}
+	sb.WriteString("\nSuggestions:\n")
 	var kb [][]tgButton
 	for i, o := range opts {
 		p.Options = append(p.Options, o.Category)
-		fmt.Fprintf(&sb, "%d. %s (%d%%) - %s\n", i+1, o.Category, o.Score, o.Why)
+		if o.Source == "ai" {
+			if o.Score > 0 {
+				fmt.Fprintf(&sb, "%d. %s (%d%%) - AI suggestion\n", i+1, o.Category, o.Score)
+			} else {
+				fmt.Fprintf(&sb, "%d. %s - AI suggestion\n", i+1, o.Category)
+			}
+		} else {
+			fmt.Fprintf(&sb, "%d. %s (%d%%) - %s\n", i+1, o.Category, o.Score, o.Why)
+		}
 		kb = append(kb, []tgButton{{fmt.Sprintf("%d. %s", i+1, o.Category), fmt.Sprintf("pick:%d:%d", p.Seq, i+1)}})
 	}
 	if lookedUp {
 		sb.WriteString("\nIncludes an online lookup of the merchant name.")
 	}
-	if b.a.llmEnabled() {
+	if ai != nil {
+		sb.WriteString("\nReply with a number, a category name, \"more\" for every category, or \"skip\".")
+	} else if b.a.llmEnabled() {
 		sb.WriteString("\nReply with a number, a category name, \"ai\" to ask the AI, \"more\" for every category, or \"skip\".")
 		kb = append(kb, []tgButton{{"Ask AI", fmt.Sprintf("ai:%d", p.Seq)}})
 	} else {
@@ -532,6 +573,23 @@ func (b *telegramBot) ask(ctx context.Context) error {
 	b.a.db.Exec(`INSERT INTO telegram_asked(key,asked_at,outcome) VALUES(?,?,'') ON CONFLICT(key) DO UPDATE SET asked_at=excluded.asked_at, outcome=''`,
 		cand.Key, time.Now().UTC().Format(time.RFC3339))
 	return nil
+}
+
+// aiGuess asks the configured LLM for the candidate's category, with the local suggestions as
+// hints. It returns nil (and logs) if the model fails or names no usable category.
+func (b *telegramBot) aiGuess(ctx context.Context, cand *tgCandidate, merchant string, hints []suggestion) *llmAnswer {
+	b.call(ctx, "sendChatAction", map[string]any{"chat_id": b.chatID(), "action": "typing"}, nil)
+	actx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	ans, err := b.a.llmSuggest(actx, llmTxn{Name: cand.Name, Merchant: merchant, Date: cand.Date, Amount: cand.Amount, Hints: hints})
+	if err != nil {
+		log.Println("telegram ai guess:", err)
+		return nil
+	}
+	if ans.Category == "Uncategorized" {
+		return nil
+	}
+	return &ans
 }
 
 func (b *telegramBot) askAndReport(ctx context.Context) {

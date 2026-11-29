@@ -73,7 +73,7 @@ An optional bot lets you categorise from your phone, from anywhere, without expo
 
 **What it does**
 
-Each day, at the chosen hour (the computer's local time), the bot picks one uncategorised merchant: whichever stands out most by total value or by how often it appears. It skips merchants it asked about in the last 30 days. It searches for suggestions (your own history and rules, plus a Wikipedia search of the cleaned merchant name) and messages the recipient a numbered list with buttons.
+Each day, at the chosen hour (the computer's local time), the bot picks one uncategorised merchant: whichever stands out most by total value or by how often it appears. It skips merchants it asked about in the last 30 days. It searches for suggestions (your own history and rules, plus a Wikipedia search of the cleaned merchant name, or, if AI is set up, the AI's guess instead) and messages the recipient a numbered list with buttons.
 
 Reply with a number, a category name (a part is enough, such as `dining`) or `skip`. The transaction is confirmed with that category, and the other uncategorised transactions from the same merchant follow. 
 
@@ -83,7 +83,7 @@ Reply `more` (or tap **More categories**) to see every category and pick one. Co
 
 ## AI (LLM)
 
-Optionally connect a large language model in **Settings → AI**. The Telegram bot's question then has an **Ask AI** button (or reply `ai`, or send `/ai`). The model is given the transaction and your list of categories and answers with the most likely category, how sure it is and a one-line reason. You get a **Use …** button for its answer, plus **More categories** and **Skip**: the AI never categorises anything by itself.
+Optionally connect a large language model in **Settings → AI**. The Telegram bot then asks the model about each question's transaction straight away, instead of the Wikipedia search, and shows its guess as suggestion 1 with its reason. If the model fails, the bot falls back to Wikipedia and shows an **Ask AI** button to try again (you can also reply `ai`, or send `/ai`, any time). The model is given the transaction and your list of categories and answers with the most likely category, how sure it is and a one-line reason. You get a **Use …** button for its answer, plus **More categories** and **Skip**: the AI never categorises anything by itself.
 
 - **Anthropic (Claude)**: paste an API key. The model defaults to `claude-opus-5-5`; enter another model ID to change it.
 - **OpenAI-compatible**: OpenAI, OpenRouter, or a local model. Enter the model name and, for anything other than OpenAI, the API address, such as `http://localhost:11434/v1` for Ollama or `http://localhost:1234/v1` for LM Studio. Local servers usually need no key.
@@ -100,4 +100,4 @@ If a search fails, the AI still answers without it and the Telegram reply says s
 
 Saving with **Send a test question** ticked asks the model about a sample transaction so a wrong key, address or model shows up straight away. The API keys are stored encrypted.
 
-**Privacy**: only when you press Ask AI, the provider receives that transaction's description, merchant, date and amount, plus your category names. A model running on your own network keeps all of that at home. Brave, Tavily and SearXNG receive only the cleaned merchant name, never the amount, date or full description. With Anthropic web search, Claude writes the search queries and is told to search for the business name only. See [Privacy](Privacy).
+**Privacy**: whenever the bot asks you about a transaction (or you press Ask AI), the provider receives that transaction's description, merchant, date and amount, plus your category names. A model running on your own network keeps all of that at home. Brave, Tavily and SearXNG receive only the cleaned merchant name, never the amount, date or full description. With Anthropic web search, Claude writes the search queries and is told to search for the business name only. See [Privacy](Privacy).
