@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI accuracy · BrokerBuddy</title>
+{{template "style"}}{{template "navstyle"}}
+<style>
+.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;align-items:end}
+.filters .seg{flex-wrap:wrap}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px}
+@media(max-width:520px){.charts{grid-template-columns:1fr}}
+.charts>.card{min-width:0}
+.wide{grid-column:1/-1}
+.ok{color:var(--pos)}.miss{color:var(--neg)}
+.kpi small{display:block;color:var(--mut);font-size:12px;margin-top:2px}
+th.sort{cursor:pointer;user-select:none}th.sort:hover{color:var(--fg)}
+th.sort[aria-sort=ascending]::after{content:" ▲"}th.sort[aria-sort=descending]::after{content:" ▼"}
+td.reason{min-width:220px}
+.pager{display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:10px}
+</style>
+</head>
+<body>
+<main>
+{{template "nav" "ai"}}
+
+<header><h1>AI accuracy</h1></header>
+<p class="mut">Every category you choose by hand is logged here with the AI's suggestion for that transaction, if it was asked, and how sure the AI said it was. This shows how often the AI is right, and whether its confidence means anything.{{if not .Enabled}} AI isn't set up yet: add a provider under <a href="/settings#ai">Settings → AI</a>.{{end}}</p>
+
+<div class="card">
+  <h2>Filters</h2>
+  <div class="filters">
+    <label class="f">Decided from <input type="date" id="from"></label>
+    <label class="f">Decided to <input type="date" id="to"></label>
+    <label class="f">Where you chose <select id="channel"><option value="">Anywhere</option><option value="telegram">Telegram</option><option value="web">Transactions page</option></select></label>
+    <label class="f">AI confidence from <input type="number" id="cmin" min="0" max="100" step="5" inputmode="numeric"></label>
+    <label class="f">AI confidence to <input type="number" id="cmax" min="0" max="100" step="5" inputmode="numeric"></label>
+    <label class="f">Category (suggested or chosen) <select id="cat"><option value="">Any</option></select></label>
+    <label class="f">Model <select id="model"><option value="">Any</option></select></label>
+    <label class="f">Web search <select id="searched"><option value="">Either</option><option value="yes">Searched the web</option><option value="no">Didn't search</option></select></label>
+    <label class="f">Outcome <select id="outcome"><option value="">Any</option><option value="match">AI was right</option><option value="miss">AI was wrong</option><option value="noai">AI not asked</option></select></label>
+    <label class="f">Search <input id="q" placeholder="description, reason…"></label>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <label class="small"><input type="checkbox" id="final"> Only my final choice per transaction</label>
+    <button type="button" id="reset" class="small">Reset filters</button>
+  </div>
+  <p class="mut small" id="summary" role="status" style="margin-top:8px"></p>
+</div>
+
+<div class="kpis" id="kpis"></div>
+
+<div id="empty" class="card" hidden></div>
+
+<div class="charts" id="charts">
+  <div class="card wide">
+    <h2>Calibration: how often the AI is right at each confidence level</h2>
+    <p class="mut small">If the AI's confidence is honest, the bars sit on the dashed line: when it says 80% sure it is right about 80% of the time. Bars below the line mean it is overconfident.</p>
+    <div class="chartbox"><canvas id="c-cal" role="img" aria-label="AI accuracy by confidence level, compared with perfect calibration"></canvas></div>
+  </div>
+  <div class="card">
+    <h2>Suggestions by confidence level</h2>
+    <div class="chartbox"><canvas id="c-dist" role="img" aria-label="Number of right and wrong suggestions at each confidence level"></canvas></div>
+  </div>
+  <div class="card">
+    <h2>Accuracy and confidence over time</h2>
+    <div class="chartbox"><canvas id="c-time" role="img" aria-label="Monthly AI accuracy and average confidence"></canvas></div>
+  </div>
+  <div class="card wide">
+    <h2>Accuracy by suggested category</h2>
+    <div class="chartbox" id="catbox"><canvas id="c-cat" role="img" aria-label="AI accuracy for each category it suggested"></canvas></div>
+  </div>
+  <div class="card scroll">
+    <h2>Most common mix-ups</h2>
+    <table id="mix"></table>
+  </div>
+  <div class="card scroll">
+    <h2>AI compared with the app's own guess</h2>
+    <p class="mut small">For the same transactions: how often the app's built-in categoriser (rules, history, lookups) already had the category you chose, before you chose it.</p>
+    <table id="cmp"></table>
+  </div>
+</div>
+
+<div class="card scroll">
+  <div class="row" style="justify-content:space-between;margin-bottom:8px">
+    <h2 style="margin:0">Decisions</h2>
+    <button type="button" id="csv" class="small">Download CSV</button>
+  </div>
+  <table id="tbl"></table>
+  <div class="pager"><span class="mut small" id="pageinfo"></span><button type="button" id="prev" class="small">Previous</button><button type="button" id="next" class="small">Next</button></div>
+</div>
+
+<script src="/static/chart.umd.min.js"></script>
+<script>
+(async function () {
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+Chart.defaults.color = css('--mut'); Chart.defaults.borderColor = css('--line');
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const money = v => (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const pct = v => v == null || isNaN(v) ? '–' : Math.round(v * 100) + '%';
+const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const localDay = ts => { const d = new Date(ts); return isNaN(d) ? String(ts).slice(0, 10) : iso(d); };
+
+const API = await (await fetch('/api/ai-log')).json();
+const R = API.rows.map(r => Object.assign(r, { day: localDay(r.at), hasAI: !!r.aiCat, match: !!r.aiCat && r.aiCat === r.chosen }));
+const days = R.map(r => r.day).sort(), minDay = days[0] || '', maxDay = days[days.length - 1] || '';
+
+// ---- filter state (kept per browser) ----
+const DEF = { from: '', to: '', channel: '', cmin: '', cmax: '', cat: '', model: '', searched: '', outcome: '', q: '', final: true };
+let st = Object.assign({}, DEF, (() => { try { return JSON.parse(localStorage.getItem('bb-ai') || '{}'); } catch { return {}; } })());
+const save = () => { try { localStorage.setItem('bb-ai', JSON.stringify(st)); } catch {} };
+
+const fill = (sel, vals) => vals.forEach(v => { const o = document.createElement('option'); o.value = o.textContent = v; sel.append(o); });
+fill($('cat'), [...new Set(R.flatMap(r => [r.aiCat, r.chosen]).filter(Boolean))].sort());
+fill($('model'), [...new Set(R.map(r => r.aiModel).filter(Boolean))].sort());
+
+const ctl = { from: 'value', to: 'value', channel: 'value', cmin: 'value', cmax: 'value', cat: 'value', model: 'value', searched: 'value', outcome: 'value', q: 'value', final: 'checked' };
+Object.entries(ctl).forEach(([k, prop]) => {
+  const el = $(k);
+  el.addEventListener(k === 'q' || k === 'cmin' || k === 'cmax' ? 'input' : 'change', () => { st[k] = el[prop]; page = 0; update(); });
+});
+$('reset').onclick = () => { st = Object.assign({}, DEF); page = 0; update(); };
+
+function filtered() {
+  const q = st.q.trim().toLowerCase();
+  const lo = st.cmin === '' ? null : Number(st.cmin), hi = st.cmax === '' ? null : Number(st.cmax);
+  return R.filter(r => (!st.final || !r.superseded)
+    && (!st.from || r.day >= st.from) && (!st.to || r.day <= st.to)
+    && (!st.channel || r.channel === st.channel)
+    && (lo == null || (r.hasAI && r.aiConf >= lo)) && (hi == null || (r.hasAI && r.aiConf <= hi))
+    && (!st.cat || r.aiCat === st.cat || r.chosen === st.cat)
+    && (!st.model || r.aiModel === st.model)
+    && (!st.searched || (r.hasAI && (st.searched === 'yes') === !!r.aiSearched))
+    && (!st.outcome || (st.outcome === 'noai' ? !r.hasAI : r.hasAI && (st.outcome === 'match') === r.match))
+    && (!q || [r.name, r.aiReason, r.chosen, r.aiCat, r.account].join(' ').toLowerCase().includes(q)));
+}
+
+// ---- confidence levels ----
+const BINS = [[0, 49, '0–49%'], [50, 59, '50–59%'], [60, 69, '60–69%'], [70, 79, '70–79%'], [80, 89, '80–89%'], [90, 100, '90–100%']];
+const binOf = c => BINS.findIndex(b => c >= b[0] && c <= b[1]);
+
+// ---- charts ----
+const charts = {};
+function draw(id, config) {
+  if (charts[id]) { charts[id].data = config.data; charts[id].options = config.options; charts[id].update(); return; }
+  charts[id] = new Chart($(id), config);
+}
+const POS = css('--pos'), NEG = css('--neg'), ACC = css('--acc'), MUT = css('--mut'), CARD = css('--card');
+const pctAxis = { min: 0, max: 100, ticks: { callback: v => v + '%' } };
+const bar = (label, data, color, extra = {}) => Object.assign({ type: 'bar', label, data, backgroundColor: color, borderColor: CARD, borderWidth: { top: 0, left: 0, right: 0, bottom: 0 },
+  borderRadius: 4, borderSkipped: 'start', maxBarThickness: 48 }, extra);
+
+let page = 0, sortKey = 'at', sortDir = -1;
+const PAGE = 50;
+
+function update() {
+  save();
+  Object.entries(ctl).forEach(([k, prop]) => { $(k)[prop] = st[k]; });
+  const rows = filtered(), ai = rows.filter(r => r.hasAI), hits = ai.filter(r => r.match).length;
+  $('summary').textContent = R.length
+    ? `${rows.length.toLocaleString()} of ${R.length.toLocaleString()} logged choices${minDay ? `, ${minDay} to ${maxDay}` : ''}. ${ai.length.toLocaleString()} had an AI suggestion.`
+    : '';
+
+  // KPIs
+  const acc = ai.length ? hits / ai.length : null;
+  const avgConf = ai.length ? ai.reduce((s, r) => s + r.aiConf, 0) / ai.length / 100 : null;
+  const brier = ai.length ? ai.reduce((s, r) => s + Math.pow(r.aiConf / 100 - (r.match ? 1 : 0), 2), 0) / ai.length : null;
+  const sure = ai.filter(r => r.aiConf >= 80), sureAcc = sure.length ? sure.filter(r => r.match).length / sure.length : null;
+  const gap = acc == null ? null : avgConf - acc;
+  const k = (label, value, note, cls = '') => `<div class="kpi"><span>${label}</span><b class="${cls}">${value}</b>${note ? `<small>${note}</small>` : ''}</div>`;
+  $('kpis').innerHTML = [
+    k('Choices logged', rows.length.toLocaleString(), `${ai.length.toLocaleString()} with an AI suggestion`),
+    k('AI accuracy', pct(acc), ai.length ? `${hits} right, ${ai.length - hits} wrong` : 'no AI suggestions yet'),
+    k('Average AI confidence', pct(avgConf), gap == null ? '' : Math.abs(gap) < 0.05 ? 'about right' : gap > 0 ? `${Math.round(gap * 100)} points overconfident` : `${Math.round(-gap * 100)} points underconfident`),
+    k('Accuracy when 80%+ sure', pct(sureAcc), sure.length ? `${sure.length} suggestions` : 'none yet'),
+    k('Brier score', brier == null ? '–' : brier.toFixed(3), 'lower is better; 0.25 = guessing'),
+  ].join('');
+
+  const none = !ai.length;
+  $('empty').hidden = !none;
+  $('charts').hidden = none;
+  if (none) {
+    $('empty').innerHTML = R.length
+      ? 'None of the choices that match these filters had an AI suggestion. Change the filters, or let the AI suggest a few more categories.'
+      : 'Nothing logged yet. Each time you choose a category by hand, on the Transactions page or by replying to the Telegram bot, it is logged here. The AI\'s suggestions come from the Telegram bot when AI is set up under <a href="/settings#ai">Settings → AI</a>.';
+  } else {
+    // calibration
+    const n = BINS.map(() => 0), ok = BINS.map(() => 0), confSum = BINS.map(() => 0);
+    ai.forEach(r => { const b = binOf(r.aiConf); n[b]++; confSum[b] += r.aiConf; if (r.match) ok[b]++; });
+    const accB = n.map((c, i) => c ? Math.round(ok[i] / c * 100) : null);
+    const ideal = n.map((c, i) => c ? Math.round(confSum[i] / c) : Math.round((BINS[i][0] + BINS[i][1]) / 2));
+    draw('c-cal', { type: 'bar', data: { labels: BINS.map(b => b[2]), datasets: [
+        bar('Actual accuracy', accB, ACC),
+        { type: 'line', label: 'Perfectly calibrated (average confidence)', data: ideal, borderColor: MUT, borderDash: [6, 4], borderWidth: 2, pointRadius: 4, pointBackgroundColor: MUT, fill: false },
+      ] },
+      options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, scales: { y: pctAxis, x: { title: { display: true, text: 'AI confidence' } } },
+        plugins: { tooltip: { callbacks: { label: c => c.raw == null ? `${c.dataset.label}: no suggestions` : `${c.dataset.label}: ${c.raw}%`, afterBody: it => `${n[it[0].dataIndex]} suggestion(s), ${ok[it[0].dataIndex]} right` } } } } });
+
+    // distribution: right vs wrong per level
+    draw('c-dist', { type: 'bar', data: { labels: BINS.map(b => b[2]), datasets: [bar('Right', ok, POS), bar('Wrong', n.map((c, i) => c - ok[i]), NEG)] },
+      options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+        scales: { x: { stacked: true, title: { display: true, text: 'AI confidence' } }, y: { stacked: true, ticks: { precision: 0 } } } } });
+
+    // over time, by month of the decision
+    const months = [...new Set(ai.map(r => r.day.slice(0, 7)))].sort();
+    const mN = {}, mOk = {}, mC = {};
+    ai.forEach(r => { const m = r.day.slice(0, 7); mN[m] = (mN[m] || 0) + 1; mC[m] = (mC[m] || 0) + r.aiConf; if (r.match) mOk[m] = (mOk[m] || 0) + 1; });
+    const line = (label, data, color, dash) => ({ type: 'line', label, data, borderColor: color, backgroundColor: color, borderWidth: 2, borderDash: dash || [], pointRadius: 4, tension: 0, spanGaps: true });
+    draw('c-time', { type: 'line', data: { labels: months, datasets: [
+        line('Accuracy', months.map(m => Math.round((mOk[m] || 0) / mN[m] * 100)), ACC),
+        line('Average confidence', months.map(m => Math.round(mC[m] / mN[m])), MUT, [6, 4]),
+      ] },
+      options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, scales: { y: pctAxis },
+        plugins: { tooltip: { callbacks: { label: c => `${c.dataset.label}: ${c.raw}%`, afterBody: it => `${mN[it[0].label]} suggestion(s)` } } } } });
+
+    // by suggested category
+    const cN = {}, cOk = {};
+    ai.forEach(r => { cN[r.aiCat] = (cN[r.aiCat] || 0) + 1; if (r.match) cOk[r.aiCat] = (cOk[r.aiCat] || 0) + 1; });
+    const cats = Object.keys(cN).sort((a, b) => cN[b] - cN[a] || a.localeCompare(b)).slice(0, 20);
+    $('catbox').style.height = Math.max(160, cats.length * 30 + 60) + 'px';
+    draw('c-cat', { type: 'bar', data: { labels: cats.map(c => `${c} (${cN[c]})`), datasets: [bar('Accuracy', cats.map(c => Math.round((cOk[c] || 0) / cN[c] * 100)), ACC, { borderSkipped: 'start', maxBarThickness: 22 })] },
+      options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, scales: { x: pctAxis },
+        plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${c.raw}% right (${cOk[cats[c.dataIndex]] || 0} of ${cN[cats[c.dataIndex]]})` } } } } });
+
+    // mix-ups
+    const mix = {};
+    ai.filter(r => !r.match).forEach(r => { const key = r.aiCat + '\u0000' + r.chosen; (mix[key] = mix[key] || { n: 0, conf: 0 }); mix[key].n++; mix[key].conf += r.aiConf; });
+    const mixTop = Object.entries(mix).sort((a, b) => b[1].n - a[1].n).slice(0, 12);
+    $('mix').innerHTML = mixTop.length
+      ? '<tr><th>AI suggested</th><th>You chose</th><th class="n">Times</th><th class="n">Avg confidence</th></tr>' +
+        mixTop.map(([key, v]) => { const [s, c] = key.split('\u0000'); return `<tr><td>${esc(s)}</td><td>${esc(c)}</td><td class="n">${v.n}</td><td class="n">${Math.round(v.conf / v.n)}%</td></tr>`; }).join('')
+      : '<tr><td class="mut">No mix-ups: the AI was right every time.</td></tr>';
+
+    // AI vs the app's own guess, on the same transactions
+    const guessed = ai.filter(r => r.prevCat && r.prevCat !== 'Uncategorized');
+    const both = guessed.filter(r => r.match && r.prevCat === r.chosen).length, aiOnly = guessed.filter(r => r.match && r.prevCat !== r.chosen).length;
+    const appOnly = guessed.filter(r => !r.match && r.prevCat === r.chosen).length;
+    $('cmp').innerHTML = `<tr><th></th><th class="n">Transactions</th></tr>
+      <tr><td>AI suggestions</td><td class="n">${ai.length}</td></tr>
+      <tr><td>…where the app had no category yet</td><td class="n">${ai.length - guessed.length}</td></tr>
+      <tr><td>…where the app had guessed a category</td><td class="n">${guessed.length}</td></tr>
+      <tr><td class="small">&nbsp;&nbsp;both right</td><td class="n">${both}</td></tr>
+      <tr><td class="small">&nbsp;&nbsp;only the AI right</td><td class="n">${aiOnly}</td></tr>
+      <tr><td class="small">&nbsp;&nbsp;only the app right</td><td class="n">${appOnly}</td></tr>
+      <tr><td class="small">&nbsp;&nbsp;both wrong</td><td class="n">${guessed.length - both - aiOnly - appOnly}</td></tr>`;
+  }
+
+  table(rows);
+}
+
+// ---- the table ----
+const COLS = [
+  ['day', 'Decided'], ['date', 'Txn date'], ['name', 'Description'], ['amount', 'Amount', 'n'], ['aiCat', 'AI suggested'], ['aiConf', 'Confidence', 'n'],
+  ['chosen', 'You chose'], ['match', 'Result'], ['prevCat', "App's guess"], ['channel', 'Where'], ['aiReason', "AI's reason"],
+];
+let shown = [];
+function table(rows) {
+  shown = [...rows].sort((a, b) => {
+    const x = a[sortKey], y = b[sortKey];
+    return (x < y ? -1 : x > y ? 1 : a.id - b.id) * sortDir;
+  });
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE));
+  page = Math.min(page, pages - 1);
+  const slice = shown.slice(page * PAGE, page * PAGE + PAGE);
+  const sortCol = sortKey === 'at' ? 'day' : sortKey;
+  const head = '<thead><tr>' + COLS.map(([k, l, c]) => `<th class="sort ${c || ''}" data-k="${k}" ${k === sortCol ? `aria-sort="${sortDir > 0 ? 'ascending' : 'descending'}"` : ''} tabindex="0">${l}</th>`).join('') + '</tr></thead>';
+  const result = r => !r.hasAI ? '<span class="mut">no AI</span>' : r.match ? '<span class="ok">✓ right</span>' : '<span class="miss">✗ wrong</span>';
+  const body = slice.map(r => `<tr>
+    <td class="mut" style="white-space:nowrap">${esc(r.day)}</td>
+    <td class="mut" style="white-space:nowrap">${esc(r.date)}</td>
+    <td class="grow"><div class="clamp" title="${esc(r.name)}">${esc(r.name)}</div>${r.superseded ? '<span class="pill">changed later</span>' : ''}</td>
+    <td class="amt">${money(r.amount)}</td>
+    <td>${r.hasAI ? esc(r.aiCat) : '<span class="mut">–</span>'}</td>
+    <td class="n">${r.hasAI ? r.aiConf + '%' : ''}</td>
+    <td>${esc(r.chosen)}</td>
+    <td style="white-space:nowrap">${result(r)}</td>
+    <td>${r.prevCat ? esc(r.prevCat) + (r.prevCat !== 'Uncategorized' && r.prevConf ? ` <span class="mut small">${r.prevConf}%</span>` : '') : '<span class="mut">–</span>'}</td>
+    <td>${r.channel === 'telegram' ? 'Telegram' : 'Web'}</td>
+    <td class="reason"><div class="clamp" title="${esc(r.aiReason)}">${esc(r.aiReason)}${r.aiSearched ? ` <span class="mut">(web: ${esc(r.aiSearched)})</span>` : ''}</div></td>
+  </tr>`).join('');
+  $('tbl').innerHTML = head + '<tbody>' + (body || `<tr><td colspan="${COLS.length}" class="mut">No choices match these filters.</td></tr>`) + '</tbody>';
+  $('pageinfo').textContent = shown.length ? `${page * PAGE + 1}–${Math.min(shown.length, (page + 1) * PAGE)} of ${shown.length}` : '';
+  $('prev').disabled = page === 0; $('next').disabled = page >= pages - 1;
+  if (window.bbClamp) bbClamp($('tbl'));
+}
+function sortBy(k) {
+  if (k === 'day') k = 'at';
+  if (sortKey === k) sortDir = -sortDir; else { sortKey = k; sortDir = k === 'name' || k === 'chosen' || k === 'aiCat' ? 1 : -1; }
+  table(filtered());
+}
+$('tbl').addEventListener('click', e => { const th = e.target.closest('th.sort'); if (th) sortBy(th.dataset.k); });
+$('tbl').addEventListener('keydown', e => { const th = e.target.closest('th.sort'); if (th && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); sortBy(th.dataset.k); } });
+$('prev').onclick = () => { page--; table(filtered()); };
+$('next').onclick = () => { page++; table(filtered()); };
+
+// ---- CSV of the filtered rows ----
+$('csv').onclick = () => {
+  const cols = ['at', 'channel', 'date', 'name', 'amount', 'account', 'aiCat', 'aiConf', 'chosen', 'match', 'prevCat', 'prevSrc', 'prevConf', 'aiModel', 'aiProvider', 'aiSearched', 'aiReason', 'superseded'];
+  const cell = v => { v = typeof v === 'boolean' ? (v ? 'yes' : 'no') : String(v ?? ''); if (/^[=+\-@]/.test(v) && isNaN(Number(v))) v = "'" + v; return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  const csv = [cols.join(',')].concat(shown.map(r => cols.map(c => cell(r[c])).join(','))).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  a.download = 'ai-accuracy.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+update();
+})();
+</script>
+</main>
+</body>
+</html>

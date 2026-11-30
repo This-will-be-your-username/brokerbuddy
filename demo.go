@@ -209,6 +209,12 @@ func removeDemo(db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
+	// The AI accuracy log (aitrack.go) forgets the demo transactions too.
+	for _, t := range []string{"cat_log", "ai_suggestions"} {
+		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE txn_id IN (SELECT plaid_txn_id FROM transactions WHERE account_id LIKE ?)`, demoPrefix+"%"); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(`DELETE FROM transactions WHERE account_id LIKE ?`, demoPrefix+"%"); err != nil {
 		return err
 	}

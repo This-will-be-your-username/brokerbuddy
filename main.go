@@ -117,6 +117,8 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /{$}", a.dashboard)
 	mux.HandleFunc("GET /transactions", a.index)
 	mux.HandleFunc("GET /charts", a.chartsPage)
+	mux.HandleFunc("GET /ai", a.aiPage)
+	mux.HandleFunc("GET /api/ai-log", a.apiAILog)
 	mux.HandleFunc("GET /api/transactions", a.apiTransactions)
 	mux.HandleFunc("GET /mortgage", a.mortgagePage)
 	mux.HandleFunc("POST /api/mortgage/calc", a.mortgageCalc)
@@ -350,7 +352,7 @@ func (a *app) setCategory(w http.ResponseWriter, r *http.Request) {
 		fail(w, errBad, 400)
 		return
 	}
-	applied, fixed, err := a.categorizeTxn(id, cat, r.FormValue("make_rule") == "on")
+	applied, fixed, err := a.categorizeTxn(id, cat, r.FormValue("make_rule") == "on", "web")
 	if err != nil {
 		fail(w, err, 500)
 		return
@@ -375,11 +377,13 @@ func (a *app) setCategory(w http.ResponseWriter, r *http.Request) {
 // through the history so the same or a similar merchant follows. It returns how many other
 // transactions took the category, and how many of those were previously unsure. Shared by the
 // web interface and the Telegram bot.
-func (a *app) categorizeTxn(id, cat string, makeRule bool) (applied, fixed int, err error) {
+func (a *app) categorizeTxn(id, cat string, makeRule bool, channel string) (applied, fixed int, err error) {
+	before := a.categoryBefore(id)
 	if _, err = a.db.Exec(`UPDATE transactions SET category=?, manual=1, confidence=100, cat_source='manual',
 		edited_seq=(SELECT COALESCE(MAX(edited_seq),0)+1 FROM transactions) WHERE plaid_txn_id=?`, cat, id); err != nil {
 		return
 	}
+	a.logManualCategory(id, cat, channel, before) // for the AI accuracy page (aitrack.go)
 	// Count what the history lookup below changes (the row just edited no longer counts), so the user is told.
 	count := func(sql string, args ...any) (n int) { a.db.QueryRow(sql, args...).Scan(&n); return }
 	beforeCat := count(`SELECT COUNT(*) FROM transactions WHERE manual=0 AND category=?`, cat)

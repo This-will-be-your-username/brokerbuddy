@@ -86,6 +86,7 @@ func (a *app) llmEnabled() bool {
 
 // llmTxn is what the model is told about a transaction.
 type llmTxn struct {
+	TxnID                string // when set, the answer is kept for the AI accuracy log (aitrack.go)
 	Name, Merchant, Date string
 	Amount               float64 // Plaid sign: positive = money out
 	Hints                []suggestion
@@ -201,6 +202,9 @@ func (a *app) llmSuggest(ctx context.Context, t llmTxn) (llmAnswer, error) {
 	}
 	ans, err := parseLLMAnswer(text, cats)
 	ans.Searched, ans.SearchErr = searched, searchErr
+	if err == nil {
+		a.recordAISuggestion(t.TxnID, ans)
+	}
 	return ans, err
 }
 

@@ -83,6 +83,39 @@ CREATE TABLE IF NOT EXISTS telegram_asked (
 	asked_at TEXT NOT NULL,
 	outcome TEXT NOT NULL DEFAULT ''     -- '' = waiting for a reply | skipped | <category chosen>
 );
+CREATE TABLE IF NOT EXISTS ai_suggestions (
+	txn_id TEXT PRIMARY KEY,             -- the latest AI answer for each transaction (see aitrack.go)
+	at TEXT NOT NULL,
+	category TEXT NOT NULL,
+	confidence INTEGER NOT NULL DEFAULT 0,
+	reason TEXT NOT NULL DEFAULT '',
+	provider TEXT NOT NULL DEFAULT '',
+	model TEXT NOT NULL DEFAULT '',
+	searched TEXT NOT NULL DEFAULT ''    -- how the web was searched; '' = not searched
+);
+CREATE TABLE IF NOT EXISTS cat_log (
+	id INTEGER PRIMARY KEY AUTOINCREMENT, -- one row per category you chose by hand (see aitrack.go)
+	at TEXT NOT NULL,
+	channel TEXT NOT NULL DEFAULT '',     -- web | telegram
+	txn_id TEXT NOT NULL,
+	txn_date TEXT NOT NULL DEFAULT '',
+	name TEXT NOT NULL DEFAULT '',
+	amount REAL NOT NULL DEFAULT 0,
+	account TEXT NOT NULL DEFAULT '',
+	prev_category TEXT NOT NULL DEFAULT '', -- what the app's own categoriser had before you chose
+	prev_source TEXT NOT NULL DEFAULT '',
+	prev_confidence INTEGER NOT NULL DEFAULT 0,
+	ai_category TEXT NOT NULL DEFAULT '',   -- '' = the AI wasn't asked about this transaction
+	ai_confidence INTEGER NOT NULL DEFAULT 0,
+	ai_reason TEXT NOT NULL DEFAULT '',
+	ai_provider TEXT NOT NULL DEFAULT '',
+	ai_model TEXT NOT NULL DEFAULT '',
+	ai_searched TEXT NOT NULL DEFAULT '',
+	ai_at TEXT NOT NULL DEFAULT '',
+	chosen TEXT NOT NULL,                 -- the category you picked
+	superseded INTEGER NOT NULL DEFAULT 0 -- 1 = you later chose again for the same transaction
+);
+CREATE INDEX IF NOT EXISTS idx_cat_log_txn ON cat_log(txn_id);
 CREATE TABLE IF NOT EXISTS rules (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	pattern TEXT NOT NULL,               -- case-insensitive substring of name/merchant

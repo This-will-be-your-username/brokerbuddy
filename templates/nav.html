@@ -4,7 +4,8 @@
   <a href="/" {{if eq . "dashboard"}}aria-current="page"{{end}}>Dashboard</a>
   <a href="/transactions" {{if eq . "transactions"}}aria-current="page"{{end}}>Transactions</a>
   <a href="/charts" {{if eq . "charts"}}aria-current="page"{{end}}>Charts</a>
-  <a href="/mortgage" {{if eq . "mortgage"}}aria-current="page"{{end}}>Mortgage</a>
+  <a href="/ai" {{if eq . "ai"}}aria-current="page"{{end}} title="How accurate the AI's category suggestions are">AI</a>
+  <a href="/mortgage"{{if eq . "mortgage"}}aria-current="page"{{end}}>Mortgage</a>
   <a href="/report" {{if eq . "report"}}aria-current="page"{{end}}>Lender view</a>
   <a href="/import" {{if eq . "import"}}aria-current="page"{{end}}>Import</a>
   <div class="right">

@@ -109,6 +109,17 @@ Pick one and press **Apply**, or type your own category in the box beside it. **
 
 **Settings → Categorisation** lists your rules: a text the description contains and a category. Rules win over everything automatic.
 
+### How accurate the AI is
+
+Every category you choose by hand (on the Transactions page or by replying to the Telegram bot) is logged, together with the AI's suggestion for that transaction and the confidence it gave, if the AI was asked, and what the app's own categoriser had before you chose. The **AI** page in the top menu compares them:
+
+- **Calibration**: how often the AI was right at each confidence level, against the line where its confidence would be exactly honest. Bars below the line mean it is overconfident.
+- Right and wrong suggestions at each confidence level, accuracy and average confidence by month, accuracy for each category it suggested, and the most common mix-ups (what it suggested and what you chose instead).
+- How the AI compares with the app's own guess on the same transactions.
+- A table of every choice, with filters (dates, Telegram or web, confidence range, category, model, web search, right or wrong, text search), sorting and a CSV download.
+
+If you change your mind about a transaction, only your final choice counts (untick **Only my final choice per transaction** to see them all). Choices made before this log existed aren't included.
+
 ## Reprocessing existing transactions
 
 After an update to the parsing or categorisation logic, **Settings → Categorisation → Reprocess existing transactions** brings stored data up to date:

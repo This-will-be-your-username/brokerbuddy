@@ -576,7 +576,7 @@ func (b *telegramBot) aiGuess(ctx context.Context, cand *tgCandidate, merchant s
 	b.call(ctx, "sendChatAction", map[string]any{"chat_id": b.chatID(), "action": "typing"}, nil)
 	actx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	ans, err := b.a.llmSuggest(actx, llmTxn{Name: cand.Name, Merchant: merchant, Date: cand.Date, Amount: cand.Amount, Hints: hints})
+	ans, err := b.a.llmSuggest(actx, llmTxn{TxnID: cand.TxnID, Name: cand.Name, Merchant: merchant, Date: cand.Date, Amount: cand.Amount, Hints: hints})
 	if err != nil {
 		log.Println("telegram ai guess:", err)
 		return nil
@@ -718,7 +718,7 @@ func (b *telegramBot) apply(p tgPending, cat string) string {
 		b.setPending(nil)
 		return "That transaction no longer exists (it may have been deleted or re-imported)."
 	}
-	applied, _, err := b.a.categorizeTxn(p.TxnID, cat, false)
+	applied, _, err := b.a.categorizeTxn(p.TxnID, cat, false, "telegram")
 	if err != nil {
 		return "Sorry, I couldn't save that: " + err.Error()
 	}
@@ -950,7 +950,7 @@ func (b *telegramBot) askAI(ctx context.Context, chat int64, seq int64) {
 		b.reply(ctx, chat, "AI isn't set up. Add a provider under Settings → AI in BrokerBuddy.")
 		return
 	}
-	t := llmTxn{Name: p.Name}
+	t := llmTxn{TxnID: p.TxnID, Name: p.Name}
 	if err := b.a.db.QueryRow(`SELECT name, merchant, date, amount FROM transactions WHERE plaid_txn_id=?`, p.TxnID).
 		Scan(&t.Name, &t.Merchant, &t.Date, &t.Amount); err != nil {
 		b.reply(ctx, chat, "That transaction no longer exists (it may have been deleted or re-imported).")
