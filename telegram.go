@@ -496,13 +496,7 @@ func (b *telegramBot) ask(ctx context.Context) error {
 		ai = b.aiGuess(ctx, cand, merchant, opts)
 	}
 	if ai != nil {
-		rest := opts
-		opts = []suggestion{{ai.Category, ai.Confidence, "AI", "ai"}}
-		for _, o := range rest {
-			if o.Category != ai.Category {
-				opts = append(opts, o)
-			}
-		}
+		opts = []suggestion{{ai.Category, ai.Confidence, "AI", "ai"}} // the AI's answer replaces the others
 	} else if web, werr := b.a.webSuggestCached(cand.Key); werr != nil {
 		log.Println("telegram lookup:", werr) // fall back to local suggestions only
 	} else if len(web) > 0 {
@@ -520,46 +514,41 @@ func (b *telegramBot) ask(ctx context.Context) error {
 		fmt.Fprintf(&sb, "%d uncategorised transactions from this merchant, %s in total\n", cand.Count, money(cand.Total))
 	}
 	fmt.Fprintf(&sb, "(%s)\n", cand.Why)
+	var kb [][]tgButton
 	if ai != nil {
+		p.Options = []string{ai.Category}
 		fmt.Fprintf(&sb, "\nAI suggestion: %s", ai.Category)
 		if ai.Confidence > 0 {
 			fmt.Fprintf(&sb, " (%d%% sure)", ai.Confidence)
 		}
 		if ai.Reason != "" {
-			sb.WriteString("\n" + ai.Reason)
+			sb.WriteString("\n\nWhy: " + ai.Reason)
 		}
 		switch {
 		case ai.Searched != "":
-			sb.WriteString("\nChecked the web: " + ai.Searched + ".")
+			sb.WriteString("\n\nChecked the web: " + ai.Searched + ".")
 		case ai.SearchErr != nil:
-			sb.WriteString("\nThe web search failed, so this is without it.")
+			sb.WriteString("\n\nThe web search failed, so this is without it.")
 		}
-		sb.WriteString("\n")
-	}
-	sb.WriteString("\nSuggestions:\n")
-	var kb [][]tgButton
-	for i, o := range opts {
-		p.Options = append(p.Options, o.Category)
-		if o.Source == "ai" {
-			if o.Score > 0 {
-				fmt.Fprintf(&sb, "%d. %s (%d%%) - AI suggestion\n", i+1, o.Category, o.Score)
-			} else {
-				fmt.Fprintf(&sb, "%d. %s - AI suggestion\n", i+1, o.Category)
-			}
-		} else {
+		sb.WriteString("\n\nReply \"1\" to use it, a category name, \"more\" for every category, or \"skip\".")
+		kb = append(kb, []tgButton{{"Use " + ai.Category, fmt.Sprintf("pick:%d:1", p.Seq)}})
+	} else {
+		sb.WriteString("\nSuggestions:\n")
+		for i, o := range opts {
+			p.Options = append(p.Options, o.Category)
 			fmt.Fprintf(&sb, "%d. %s (%d%%) - %s\n", i+1, o.Category, o.Score, o.Why)
+			kb = append(kb, []tgButton{{fmt.Sprintf("%d. %s", i+1, o.Category), fmt.Sprintf("pick:%d:%d", p.Seq, i+1)}})
 		}
-		kb = append(kb, []tgButton{{fmt.Sprintf("%d. %s", i+1, o.Category), fmt.Sprintf("pick:%d:%d", p.Seq, i+1)}})
+		if lookedUp {
+			sb.WriteString("\nIncludes an online lookup of the merchant name.")
+		}
 	}
-	if lookedUp {
-		sb.WriteString("\nIncludes an online lookup of the merchant name.")
-	}
-	if ai != nil {
-		sb.WriteString("\nReply with a number, a category name, \"more\" for every category, or \"skip\".")
-	} else if b.a.llmEnabled() {
+	switch {
+	case ai != nil: // the reply hint and Use button are above
+	case b.a.llmEnabled():
 		sb.WriteString("\nReply with a number, a category name, \"ai\" to ask the AI, \"more\" for every category, or \"skip\".")
 		kb = append(kb, []tgButton{{"Ask AI", fmt.Sprintf("ai:%d", p.Seq)}})
-	} else {
+	default:
 		sb.WriteString("\nReply with a number, a category name, \"more\" for every category, or \"skip\".")
 	}
 	kb = append(kb, []tgButton{{"More categories", fmt.Sprintf("more:%d", p.Seq)}, {"Skip", fmt.Sprintf("skip:%d", p.Seq)}})

@@ -105,7 +105,8 @@ var llmClient = &http.Client{Timeout: 90 * time.Second}
 const llmSystemPrompt = `You categorise personal bank and credit card transactions for a household budgeting app.
 Given one transaction, choose the single most likely category from the list provided, using the exact category name.
 Use what you know about the merchant (from its name, which may be abbreviated or truncated by the bank) and the amount.
-Reply with only a JSON object: {"category": "<one category from the list>", "confidence": <0-100>, "reason": "<one short sentence>"}.`
+Reply with only a JSON object: {"category": "<one category from the list>", "confidence": <0-100>, "reason": "<your reasoning>"}.
+In the reason, explain in two to four short sentences: what you think the merchant is and what clues point to it (words in the description, the amount, anything you found), why that fits the chosen category, and what makes you less than certain or which other category came close, if any.`
 
 // Added to the system prompt when search results are included in the question.
 const llmSearchResultsNote = `

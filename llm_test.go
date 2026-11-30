@@ -147,19 +147,23 @@ func TestBotAskAI(t *testing.T) {
 	q := tg.sent[len(tg.sent)-1]
 	qtext, _ := q["text"].(string)
 	kb, _ = json.Marshal(q["reply_markup"])
-	// With AI set up the question goes straight to the model: its guess is option 1, no Wikipedia lookup.
+	// With AI set up the question goes straight to the model: its guess replaces the other
+	// suggestions, with its reasoning, and there's no Wikipedia lookup.
 	if webCalls != 0 || strings.Contains(qtext, "online lookup") {
 		t.Errorf("no web lookup expected with AI set up (calls=%d): %q", webCalls, qtext)
 	}
-	if !strings.Contains(qtext, "AI suggestion: Groceries (85% sure)") || !strings.Contains(qtext, "supermarket") ||
-		len(p.Options) == 0 || p.Options[0] != "Groceries" {
-		t.Fatalf("AI guess should lead the question: %q %v", qtext, p.Options)
+	if !strings.Contains(qtext, "AI suggestion: Groceries (85% sure)") || !strings.Contains(qtext, "Why: Sounds like a supermarket.") ||
+		strings.Contains(qtext, "Suggestions:") || len(p.Options) != 1 || p.Options[0] != "Groceries" {
+		t.Fatalf("only the AI's guess should be offered: %q %v", qtext, p.Options)
 	}
-	if strings.Contains(string(kb), "Ask AI") {
-		t.Errorf("no Ask AI button once the AI has answered: %s", kb)
+	if strings.Contains(string(kb), "Ask AI") || !strings.Contains(string(kb), "Use Groceries") {
+		t.Errorf("want a Use button and no Ask AI button once the AI has answered: %s", kb)
 	}
 	if len(f.bodies) != 1 {
 		t.Fatalf("one AI call expected, got %d", len(f.bodies))
+	}
+	if body, _ := json.Marshal(f.bodies[0]); !strings.Contains(string(body), "two to four short sentences") {
+		t.Errorf("the model should be asked for fuller reasoning: %s", body)
 	}
 
 	// Asking again still works for the open question.
