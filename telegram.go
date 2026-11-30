@@ -482,8 +482,11 @@ func (b *telegramBot) ask(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var merchant string
-	b.a.db.QueryRow(`SELECT merchant FROM transactions WHERE plaid_txn_id=?`, cand.TxnID).Scan(&merchant)
+	var merchant, account string
+	b.a.db.QueryRow(`SELECT t.merchant,
+		COALESCE(i.institution||' · ','')||a.name||CASE WHEN a.mask<>'' THEN ' ••'||a.mask ELSE '' END
+		FROM transactions t JOIN accounts a ON a.plaid_account_id=t.account_id LEFT JOIN items i ON i.id=a.item_id
+		WHERE t.plaid_txn_id=?`, cand.TxnID).Scan(&merchant, &account)
 	opts, err := b.a.localSuggestions(cand.Name, merchant, cand.Amount)
 	if err != nil {
 		return err
@@ -510,6 +513,9 @@ func (b *telegramBot) ask(ctx context.Context) error {
 	var sb strings.Builder
 	sb.WriteString("Which category is this?\n\n")
 	fmt.Fprintf(&sb, "%s\n%s on %s\n", cand.Name, money(cand.Amount), cand.Date)
+	if account != "" {
+		fmt.Fprintf(&sb, "From %s\n", account)
+	}
 	if cand.Count > 1 {
 		fmt.Fprintf(&sb, "%d uncategorised transactions from this merchant, %s in total\n", cand.Count, money(cand.Total))
 	}
