@@ -11,7 +11,7 @@ All configuration is done in the web interface under **Settings**. There are no 
 | Banks | Optional Plaid keys, connected and imported accounts, credit card flags |
 | Categorisation | Your rules, repayments from other people, merchant lookups, reprocessing |
 | Demo data | Load or remove the [demo data](Demo-Data) |
-| Telegram | Optional bot that asks about one uncategorised transaction a day, see [Telegram bot](#telegram-bot) |
+| Telegram | Optional bot that asks about one transaction a day that needs review, see [Telegram bot](#telegram-bot) |
 | AI | Optional LLM the Telegram bot can ask for a category, see [AI](#ai-llm) |
 | Password | Set or remove the password |
 | Access & HTTPS | Who can reach the app and over what certificate |
@@ -73,11 +73,11 @@ An optional bot lets you categorise from your phone, from anywhere, without expo
 
 **What it does**
 
-Each day, at the chosen hour (the computer's local time), the bot picks one uncategorised merchant: whichever stands out most by total value or by how often it appears. It skips merchants it asked about in the last 30 days. It searches for suggestions (your own history and rules, plus a Wikipedia search of the cleaned merchant name, or, if AI is set up, the AI's guess instead) and messages the recipient a numbered list with buttons.
+Each day, at the chosen hour (the computer's local time), the bot picks one merchant with transactions that need review: no category, or a low-confidence guess (under 50%, the same set as the review filter on the Transactions page). Merchants with a transaction dated in the last 30 days come first, then whichever stands out most by total value or by how often it appears. It skips merchants it asked about in the last 30 days, unless you didn't skip the question and a newer transaction has arrived. If there is nothing to ask at the chosen hour, it asks later that day when something turns up. It searches for suggestions (your own history and rules, plus a Wikipedia search of the cleaned merchant name, or, if AI is set up, the AI's guess instead) and messages the recipient a numbered list with buttons. For a low-confidence guess the message shows the current category, which you can keep or change.
 
-Reply with a number, a category name (a part is enough, such as `dining`) or `skip`. The transaction is confirmed with that category, and the other uncategorised transactions from the same merchant follow. 
+Reply with a number, a category name (a part is enough, such as `dining`) or `skip`. The transaction is confirmed with that category, and the merchant's other transactions that need review follow. 
 
-Reply `more` (or tap **More categories**) to see every category and pick one. Commands: `/next` asks about another one now, `/status` shows how many transactions still need a category, `/skip` and `/help`. **Ask me about one now** in Settings does the same as `/next`.
+Reply `more` (or tap **More categories**) to see every category and pick one. Commands: `/next` asks about another one now, `/status` shows how many transactions need review, `/skip` and `/help`. **Ask me about one now** in Settings does the same as `/next`.
 
 **Security**: the bot only answers the configured chat. Anyone else who messages it is ignored (apart from `/start`, which tells them their own chat ID). The token is stored encrypted. Telegram sees the question and your replies, including the description and amount, so use a private chat that only you can read. See [Privacy](Privacy).
 

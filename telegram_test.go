@@ -106,7 +106,7 @@ func TestPickCandidatePrefersHighValueOrFrequent(t *testing.T) {
 	if c == nil || c.TxnID != "big" {
 		t.Fatalf("cooldown should expire, got %+v", c)
 	}
-	a.db.Exec(`UPDATE transactions SET category='Groceries' WHERE category='Uncategorized'`)
+	a.db.Exec(`UPDATE transactions SET category='Groceries', confidence=90 WHERE category='Uncategorized'`)
 	if _, err := a.pickCandidate(now); err != errNothingToAsk {
 		t.Errorf("nothing to ask expected, got %v", err)
 	}
@@ -123,7 +123,7 @@ func TestBotAsksAndCategorisesFromReply(t *testing.T) {
 	}
 	txt := f.texts()
 	if len(txt) != 1 || !strings.Contains(txt[0], "MYSTERY MART") || !strings.Contains(txt[0], "$40.00") ||
-		!strings.Contains(txt[0], "Groceries") || !strings.Contains(txt[0], "2 uncategorised") {
+		!strings.Contains(txt[0], "Groceries") || !strings.Contains(txt[0], "2 transactions from this merchant") {
 		t.Fatalf("unexpected question: %q", txt)
 	}
 	if f.sent[0]["chat_id"].(float64) != 555 || f.sent[0]["reply_markup"] == nil {
@@ -370,5 +370,101 @@ func TestBotMoreShowsEveryCategory(t *testing.T) {
 	a.db.QueryRow(`SELECT category FROM transactions WHERE plaid_txn_id='u1'`).Scan(&got)
 	if got != cats[len(cats)-1] || !strings.Contains(r, "Done") {
 		t.Errorf("tapped category not applied: %q %q", got, r)
+	}
+}
+
+func TestBotAsksAboutLowConfidenceGuesses(t *testing.T) {
+	a, f := tgTestApp(t)
+	addTxn(t, a, "low1", "2026-03-01", "MYSTERY MART 11", 40, "Shopping", 30, false, "history")
+	addTxn(t, a, "low2", "2026-03-02", "MYSTERY MART 22", 20, "Shopping", 45, false, "history")
+	addTxn(t, a, "sure", "2026-03-03", "SURE THING", 900, "Groceries", 50, false, "hint")
+
+	if r := a.tg.handle("/status"); !strings.Contains(r, "2 transactions") || !strings.Contains(r, "2 with a low-confidence") {
+		t.Errorf("status: %q", r)
+	}
+	if err := a.tg.ask(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	q := f.texts()[0]
+	if !strings.Contains(q, "right category") || !strings.Contains(q, "Currently: Shopping (low confidence, 30%)") || strings.Contains(q, "SURE THING") {
+		t.Fatalf("question: %q", q)
+	}
+	if p, _ := a.tg.pending(); len(p.Options) == 0 || p.Options[0] != "Shopping" {
+		t.Fatalf("the current guess should be the first choice: %v", p.Options)
+	}
+	if r := a.tg.handle("dining"); !strings.Contains(r, "Done") {
+		t.Fatalf("reply: %q", r)
+	}
+	var n int
+	a.db.QueryRow(`SELECT COUNT(*) FROM transactions WHERE plaid_txn_id IN ('low1','low2') AND category='Dining & Takeaway'`).Scan(&n)
+	if n != 2 {
+		t.Errorf("both guesses should be recategorised, got %d", n)
+	}
+}
+
+func TestBotOffersToKeepGuessWhenAIDisagrees(t *testing.T) {
+	a, tg := tgTestApp(t)
+	addTxn(t, a, "u1", "2026-03-01", "MYSTERY MART", 40, "Shopping", 30, false, "history")
+	_, srv := newFakeLLM(t, `{"category":"Groceries","confidence":85,"reason":"Supermarket."}`)
+	a.setSetting(llmProviderKey, "anthropic")
+	a.setSetting(llmBaseURLKey, srv.URL)
+	a.setSecret(llmAPIKeyKey, "sk-ant-test")
+
+	if err := a.tg.ask(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	kb, _ := json.Marshal(tg.sent[0]["reply_markup"])
+	p, _ := a.tg.pending()
+	if !strings.Contains(string(kb), "Keep Shopping") || len(p.Options) != 2 {
+		t.Fatalf("want Use and Keep: %s %v", kb, p.Options)
+	}
+	a.tg.handleCallback("pick:" + itoa(p.Seq) + ":2")
+	var cat string
+	var manual int
+	a.db.QueryRow(`SELECT category, manual FROM transactions WHERE plaid_txn_id='u1'`).Scan(&cat, &manual)
+	if cat != "Shopping" || manual != 1 {
+		t.Errorf("keep should confirm the guess, got %q manual=%d", cat, manual)
+	}
+}
+
+func TestPickCandidateIncludesNewTransactions(t *testing.T) {
+	a := testApp(t)
+	withAccount(a)
+	now := time.Now()
+	day := func(n int) string { return now.AddDate(0, 0, n).Format("2006-01-02") }
+	asked := func(key, outcome string) {
+		a.db.Exec(`INSERT OR REPLACE INTO telegram_asked(key,asked_at,outcome) VALUES(?,?,?)`,
+			key, now.AddDate(0, 0, -2).UTC().Format(time.RFC3339), outcome)
+	}
+	addTxn(t, a, "old", day(-200), "BIGSPEND PTY LTD", 2000, "Uncategorized", 0, false, "")
+	addTxn(t, a, "new", day(-2), "SMALL NEWCOMER", 5, "Uncategorized", 0, false, "")
+
+	c, err := a.pickCandidate(now)
+	if err != nil || c.TxnID != "new" {
+		t.Fatalf("a new transaction comes before a bigger old one, got %+v %v", c, err)
+	}
+	asked(c.Key, "") // nothing newer than the question: wait
+	if c, _ = a.pickCandidate(now); c == nil || c.TxnID != "old" {
+		t.Fatalf("want the old one, got %+v", c)
+	}
+	addTxn(t, a, "newer", day(-1), "SMALL NEWCOMER", 3, "Uncategorized", 0, false, "")
+	if c, _ = a.pickCandidate(now); c == nil || c.Key != tgKey("SMALL NEWCOMER") {
+		t.Fatalf("a transaction since the question makes the merchant eligible, got %+v", c)
+	}
+	asked(c.Key, "skipped")
+	if c, _ = a.pickCandidate(now); c == nil || c.TxnID != "old" {
+		t.Fatalf("a skipped merchant stays skipped, got %+v", c)
+	}
+}
+
+func TestDailyAsksLaterWhenSomethingArrives(t *testing.T) {
+	a, f := tgTestApp(t)
+	a.setSetting("telegram_hour", "9")
+	day := time.Date(2026, 4, 2, 0, 0, 0, 0, time.Local)
+	a.tg.maybeDaily(context.Background(), day.Add(9*time.Hour))
+	addTxn(t, a, "u1", "2026-04-01", "MYSTERY MART", 40, "Uncategorized", 0, false, "")
+	a.tg.maybeDaily(context.Background(), day.Add(11*time.Hour))
+	if len(f.texts()) != 1 {
+		t.Fatalf("want the new transaction asked about the same day, got %d", len(f.texts()))
 	}
 }

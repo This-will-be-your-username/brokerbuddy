@@ -21,10 +21,11 @@ import (
 
 // Telegram bot: lets you categorise transactions from your phone.
 //
-// Once a day (at the hour chosen in Settings) the bot picks one uncategorised merchant, looks it up
+// Once a day (at the hour chosen in Settings) the bot picks one merchant that needs review (no
+// category, or a low-confidence guess; recent transactions first), looks it up
 // (your own history and rules, plus the AI's guess if AI is set up, otherwise a Wikipedia search of
 // the cleaned merchant name) and messages the configured recipient a short list of suggested categories. A reply of a number, a category
-// name or "skip" categorises it (and other uncategorised transactions from the same merchant).
+// name or "skip" categorises it (and the merchant's other transactions that need review).
 //
 // It uses long polling, so it works from behind a home router with no open ports and no webhook.
 // Only the configured chat is ever answered; every other chat is ignored (apart from /start,
@@ -36,6 +37,7 @@ import (
 const (
 	tgAPI          = "https://api.telegram.org"
 	tgAskCooldown  = 30 * 24 * time.Hour // don't ask about the same merchant again for a month
+	tgRecent       = 30 * 24 * time.Hour // transactions dated this recently are asked about first
 	tgDefaultHour  = 9
 	tgMaxOptions   = 5
 	tgPendingKey   = "telegram_pending"
@@ -211,7 +213,7 @@ func (b *telegramBot) verify(ctx context.Context) error {
 	if err := b.call(ctx, "getMe", struct{}{}, &me); err != nil {
 		return err
 	}
-	return b.send(ctx, "BrokerBuddy is connected. Once a day I'll ask you about one uncategorised transaction. Send /help to see what else I can do.", nil)
+	return b.send(ctx, "BrokerBuddy is connected. Once a day I'll ask you about one transaction that needs a category or a second look. Send /help to see what else I can do.", nil)
 }
 
 // ---- background loops ----------------------------------------------------------
@@ -254,13 +256,16 @@ func (b *telegramBot) dailyLoop(ctx context.Context) {
 	}
 }
 
-// maybeDaily sends today's question once the configured hour has passed.
+// maybeDaily sends today's question once the configured hour has passed. With nothing to ask, the
+// day is left open, so transactions synced or imported later that day are still asked about.
 func (b *telegramBot) maybeDaily(ctx context.Context, now time.Time) {
 	today := now.Format("2006-01-02")
 	if now.Hour() < b.hour() || b.a.getSetting(tgLastAskedKey) == today {
 		return
 	}
-	if err := b.ask(ctx); err != nil && !errors.Is(err, errNothingToAsk) {
+	if err := b.ask(ctx); errors.Is(err, errNothingToAsk) {
+		return
+	} else if err != nil {
 		b.setErr(err)
 		return // transient (network, Telegram): try again next minute
 	}
@@ -349,38 +354,54 @@ func commandOf(text string) string {
 
 // ---- choosing what to ask ------------------------------------------------------
 
-var errNothingToAsk = errors.New("no uncategorised transactions to ask about")
+var errNothingToAsk = errors.New("no transactions to ask about")
 
-type tgCandidate struct {
-	Key    string  // cleaned merchant name
-	TxnID  string  // the largest transaction in the group, the one shown
-	Name   string  // its description
-	Amount float64 // its amount
-	Date   string
-	Count  int     // uncategorised transactions from this merchant
-	Total  float64 // their combined value
-	Why    string
+// tgNeedsReview selects what the bot asks about: no category, or a low-confidence guess. It is the
+// same set as the "review" filter on the Transactions page (see confClause).
+const tgNeedsReview = `manual=0 AND ignored=0 AND (confidence<50 OR category='Uncategorized')`
+
+// tgKey is the merchant name transactions are grouped by.
+func tgKey(name string) string {
+	if k := merchantKey(name); k != "" {
+		return k
+	}
+	return norm(cleanText(name))
 }
 
-// pickCandidate groups the uncategorised transactions by merchant and returns the one that matters
-// most: either the biggest in total value or the most frequent, whichever stands out more against
-// the other merchants. Merchants asked about recently are skipped.
+type tgCandidate struct {
+	Key      string  // cleaned merchant name
+	TxnID    string  // the transaction shown: the largest recent one, else the largest
+	Name     string  // its description
+	Amount   float64 // its amount
+	Date     string
+	Category string  // its current low-confidence guess, or "Uncategorized"
+	Conf     int     // how sure that guess is
+	Latest   string  // date of the group's newest transaction
+	Recent   bool    // the group has a recent transaction
+	Count    int     // transactions from this merchant needing review
+	Total    float64 // their combined value
+	Why      string
+}
+
+// pickCandidate groups the transactions needing review by merchant and returns the one that matters
+// most. Merchants with recent transactions come first; within that, either the biggest in total
+// value or the most frequent, whichever stands out more against the other merchants. A merchant
+// asked about recently is left out, unless you didn't skip it and it has a transaction dated since.
 func (a *app) pickCandidate(now time.Time) (*tgCandidate, error) {
-	rows, err := a.db.Query(`SELECT plaid_txn_id, date, name, amount FROM transactions
-		WHERE category='Uncategorized' AND manual=0 AND ignored=0 AND amount<>0`)
+	rows, err := a.db.Query(`SELECT plaid_txn_id, date, name, amount, category, confidence FROM transactions
+		WHERE amount<>0 AND ` + tgNeedsReview)
 	if err != nil {
 		return nil, err
 	}
 	groups := map[string]*tgCandidate{}
 	biggest := map[string]float64{}
+	recentFrom := now.Add(-tgRecent).Format("2006-01-02")
 	for rows.Next() {
-		var id, date, name string
+		var id, date, name, cat string
 		var amt float64
-		rows.Scan(&id, &date, &name, &amt)
-		key := merchantKey(name)
-		if key == "" {
-			key = norm(cleanText(name))
-		}
+		var conf int
+		rows.Scan(&id, &date, &name, &amt, &cat, &conf)
+		key := tgKey(name)
 		if key == "" {
 			continue
 		}
@@ -395,9 +416,11 @@ func (a *app) pickCandidate(now time.Time) (*tgCandidate, error) {
 		}
 		g.Count++
 		g.Total += abs
-		if abs > biggest[key] {
-			biggest[key] = abs
-			g.TxnID, g.Name, g.Amount, g.Date = id, name, amt, date
+		g.Latest = max(g.Latest, date)
+		recent := date >= recentFrom
+		if (recent && !g.Recent) || (recent == g.Recent && abs > biggest[key]) {
+			g.Recent, biggest[key] = recent, abs
+			g.TxnID, g.Name, g.Amount, g.Date, g.Category, g.Conf = id, name, amt, date, cat, conf
 		}
 	}
 	rows.Close()
@@ -405,9 +428,10 @@ func (a *app) pickCandidate(now time.Time) (*tgCandidate, error) {
 	cut := now.Add(-tgAskCooldown).UTC().Format(time.RFC3339)
 	var maxTotal, maxCount float64
 	for k, g := range groups {
-		var n int
-		a.db.QueryRow(`SELECT COUNT(*) FROM telegram_asked WHERE key=? AND asked_at>?`, k, cut).Scan(&n)
-		if n > 0 {
+		var asked, outcome string
+		a.db.QueryRow(`SELECT asked_at, outcome FROM telegram_asked WHERE key=? AND asked_at>?`, k, cut).Scan(&asked, &outcome)
+		at, perr := time.Parse(time.RFC3339, asked)
+		if perr == nil && (outcome == "skipped" || g.Latest <= at.Local().Format("2006-01-02")) {
 			delete(groups, k)
 			continue
 		}
@@ -425,12 +449,19 @@ func (a *app) pickCandidate(now time.Time) (*tgCandidate, error) {
 		g := groups[k]
 		byValue, byCount := g.Total/maxTotal, float64(g.Count)/maxCount
 		score := max(byValue, byCount)
-		if best == nil || score > bestScore || (score == bestScore && g.Total > best.Total) {
+		better := best == nil || (g.Recent && !best.Recent)
+		if !better && g.Recent == best.Recent {
+			better = score > bestScore || (score == bestScore && g.Total > best.Total)
+		}
+		if better {
 			best, bestScore = g, score
 			if byCount < byValue || g.Count == 1 {
-				g.Why = "one of your highest-value uncategorised merchants"
+				g.Why = "one of your highest-value merchants to review"
 			} else {
-				g.Why = "one of your most frequent uncategorised merchants"
+				g.Why = "one of your most frequent merchants to review"
+			}
+			if g.Recent {
+				g.Why = "recent, " + g.Why
 			}
 		}
 	}
@@ -498,6 +529,10 @@ func (b *telegramBot) ask(ctx context.Context) error {
 	if b.a.llmEnabled() {
 		ai = b.aiGuess(ctx, cand, merchant, opts)
 	}
+	guess := "" // the app's low-confidence category, offered for you to keep or change
+	if cand.Category != "Uncategorized" {
+		guess = cand.Category
+	}
 	if ai != nil {
 		opts = []suggestion{{ai.Category, ai.Confidence, "AI", "ai"}} // the AI's answer replaces the others
 	} else if web, werr := b.a.webSuggestCached(cand.Key); werr != nil {
@@ -505,19 +540,35 @@ func (b *telegramBot) ask(ctx context.Context) error {
 	} else if len(web) > 0 {
 		opts, lookedUp = mergeSuggestions(opts, web), true
 	}
+	if ai == nil && guess != "" { // the current guess is always the first choice
+		ordered := []suggestion{{guess, cand.Conf, "the current guess", "current"}}
+		for _, o := range opts {
+			if o.Category != guess {
+				ordered = append(ordered, o)
+			}
+		}
+		opts = ordered
+	}
 	if len(opts) > tgMaxOptions {
 		opts = opts[:tgMaxOptions]
 	}
 
 	p := &tgPending{Seq: time.Now().UnixNano(), TxnID: cand.TxnID, Key: cand.Key, Name: cand.Name}
 	var sb strings.Builder
-	sb.WriteString("Which category is this?\n\n")
+	if guess != "" {
+		sb.WriteString("Is this in the right category?\n\n")
+	} else {
+		sb.WriteString("Which category is this?\n\n")
+	}
 	fmt.Fprintf(&sb, "%s\n%s on %s\n", cand.Name, money(cand.Amount), cand.Date)
 	if account != "" {
 		fmt.Fprintf(&sb, "From %s\n", account)
 	}
 	if cand.Count > 1 {
-		fmt.Fprintf(&sb, "%d uncategorised transactions from this merchant, %s in total\n", cand.Count, money(cand.Total))
+		fmt.Fprintf(&sb, "%d transactions from this merchant to review, %s in total\n", cand.Count, money(cand.Total))
+	}
+	if guess != "" {
+		fmt.Fprintf(&sb, "Currently: %s (low confidence, %d%%)\n", guess, cand.Conf)
 	}
 	fmt.Fprintf(&sb, "(%s)\n", cand.Why)
 	var kb [][]tgButton
@@ -536,8 +587,14 @@ func (b *telegramBot) ask(ctx context.Context) error {
 		case ai.SearchErr != nil:
 			sb.WriteString("\n\nThe web search failed, so this is without it.")
 		}
-		sb.WriteString("\n\nReply \"1\" to use it, a category name, \"more\" for every category, or \"skip\".")
+		keep := ""
 		kb = append(kb, []tgButton{{"Use " + ai.Category, fmt.Sprintf("pick:%d:1", p.Seq)}})
+		if guess != "" && guess != ai.Category {
+			p.Options = append(p.Options, guess)
+			keep = "\"2\" to keep " + guess + ", "
+			kb = append(kb, []tgButton{{"Keep " + guess, fmt.Sprintf("pick:%d:2", p.Seq)}})
+		}
+		sb.WriteString("\n\nReply \"1\" to use it, " + keep + "a category name, \"more\" for every category, or \"skip\".")
 	} else {
 		sb.WriteString("\nSuggestions:\n")
 		for i, o := range opts {
@@ -590,7 +647,7 @@ func (b *telegramBot) aiGuess(ctx context.Context, cand *tgCandidate, merchant s
 func (b *telegramBot) askAndReport(ctx context.Context) {
 	switch err := b.ask(ctx); {
 	case errors.Is(err, errNothingToAsk):
-		b.reply(ctx, b.chatID(), "Nothing to ask: every transaction has a category (or I asked about the rest recently).")
+		b.reply(ctx, b.chatID(), "Nothing to ask: no transaction needs a category or a second look (or I asked about the rest recently).")
 	case err != nil:
 		b.setErr(err)
 		b.reply(ctx, b.chatID(), "Sorry, that didn't work: "+err.Error())
@@ -599,13 +656,13 @@ func (b *telegramBot) askAndReport(ctx context.Context) {
 
 // ---- replies -------------------------------------------------------------------
 
-const tgHelp = `I ask about one uncategorised transaction a day. Reply with a number, a category name or "skip".
+const tgHelp = `I ask about one transaction a day that has no category or only a low-confidence guess. Reply with a number, a category name or "skip".
 
 /next - ask about another one now
 /more - list every category
 /ai - ask the AI (if set up in Settings) which category it is
 /skip - skip the current question
-/status - how many transactions still need a category
+/status - how many transactions need a category or a second look
 /help - this message`
 
 // handle answers a text message from the configured chat. An empty result sends nothing.
@@ -615,13 +672,14 @@ func (b *telegramBot) handle(text string) string {
 	case "/start", "/help":
 		return tgHelp
 	case "/status":
-		var n int
+		var n, none int
 		var sum float64
-		b.a.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(ABS(amount)),0) FROM transactions WHERE category='Uncategorized' AND manual=0 AND ignored=0`).Scan(&n, &sum)
+		b.a.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(category='Uncategorized'),0), COALESCE(SUM(ABS(amount)),0)
+			FROM transactions WHERE `+tgNeedsReview).Scan(&n, &none, &sum)
 		if n == 0 {
-			return "Everything is categorised."
+			return "Nothing needs review."
 		}
-		return fmt.Sprintf("%d transactions (%s) still have no category.", n, money(sum))
+		return fmt.Sprintf("%d transactions (%s) need review: %d with no category, %d with a low-confidence guess.", n, money(sum), none, n-none)
 	case "/skip":
 		return b.resolve("skip", 0)
 	case "/more":
@@ -710,7 +768,7 @@ func (b *telegramBot) resolve(text string, seq int64, pick ...int) string {
 	return b.apply(p, cat)
 }
 
-// apply categorises the asked-about transaction and the other uncategorised ones from the merchant.
+// apply categorises the asked-about transaction and the merchant's others that need review.
 func (b *telegramBot) apply(p tgPending, cat string) string {
 	var n int
 	b.a.db.QueryRow(`SELECT COUNT(*) FROM transactions WHERE plaid_txn_id=?`, p.TxnID).Scan(&n)
@@ -722,17 +780,14 @@ func (b *telegramBot) apply(p tgPending, cat string) string {
 	if err != nil {
 		return "Sorry, I couldn't save that: " + err.Error()
 	}
-	// Anything from the same merchant still without a category counts as confirmed too.
-	if rows, err := b.a.db.Query(`SELECT plaid_txn_id, name FROM transactions WHERE category='Uncategorized' AND manual=0 AND ignored=0`); err == nil {
+	// Anything from the same merchant still needing review counts as confirmed too.
+	if rows, err := b.a.db.Query(`SELECT plaid_txn_id, name, amount FROM transactions WHERE ` + tgNeedsReview); err == nil {
 		var ids []string
 		for rows.Next() {
 			var id, name string
-			rows.Scan(&id, &name)
-			k := merchantKey(name)
-			if k == "" {
-				k = norm(cleanText(name))
-			}
-			if k == p.Key {
+			var amt float64
+			rows.Scan(&id, &name, &amt)
+			if tgKey(name) == p.Key && !(isIncomeCat(cat) && amt > 0) { // a debit is never income
 				ids = append(ids, id)
 			}
 		}

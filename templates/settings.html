@@ -152,7 +152,7 @@ section.card{scroll-margin-top:12px}
 
 <section class="card" id="telegram">
   <h2>Telegram bot</h2>
-  <p class="mut small">Categorise from your phone. Once a day the bot picks an uncategorised merchant (a high-value or frequent one), searches for what it is, and messages you suggested categories. Reply with a number, a category name or “skip”, and it is categorised, along with other uncategorised transactions from the same merchant. It also answers <code>/next</code>, <code>/status</code> and <code>/help</code>. It works from behind your router: nothing needs to be opened.</p>
+  <p class="mut small">Categorise from your phone. Once a day the bot picks a merchant that is uncategorised or only a low-confidence guess (recent ones first, then high-value or frequent), searches for what it is, and messages you suggested categories. Reply with a number, a category name or “skip”, and it is categorised, along with the merchant's other transactions that need review. It also answers <code>/next</code>, <code>/status</code> and <code>/help</code>. It works from behind your router: nothing needs to be opened.</p>
   <ol class="mut small">
     <li>In Telegram, message <strong>@BotFather</strong>, send <code>/newbot</code> and paste the token it gives you below.</li>
     <li>Open a chat with your new bot and press <strong>Start</strong>. It replies with your chat ID: enter that as the recipient.</li>
