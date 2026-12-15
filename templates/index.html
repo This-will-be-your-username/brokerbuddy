@@ -93,10 +93,17 @@ button.small-btn{padding:1px 9px;font-size:12px}
 
 <div class="card scroll">
   <p class="mut small" style="margin:0 0 8px" role="status">{{if .Total}}Showing {{.First}}–{{.Last}} of {{.Total}} transactions · <span>${{money .OutSum}} out</span> · <span class="pos">${{money .InSum}} in</span>{{else}}No transactions to show{{end}}{{if .HiddenIgnored}} · <a href="{{.ShowIgnoredURL}}">{{.HiddenIgnored}} ignored credit card repayment(s) hidden</a>{{end}}</p>
+  <form id="bulk" method="post" action="/txn/bulk-category" class="row" style="margin:0 0 8px;position:sticky;top:0;background:var(--bg,#fff);z-index:2" hidden>
+    <strong id="bulkn">0 selected</strong>
+    <input name="category" list="cats" size="24" placeholder="Category for selected…" aria-label="Category for selected transactions" required>
+    <button class="primary">Re-categorize selected</button>
+    <button type="button" id="bulkclear">Clear</button>
+  </form>
   <table>
-    <tr><th>Date</th><th>Description</th><th>Account</th><th>Category</th><th class="n">Amount</th></tr>
+    <tr><th style="width:1%"><input type="checkbox" id="selall" aria-label="Select all on this page"></th><th>Date</th><th>Description</th><th>Account</th><th>Category</th><th class="n">Amount</th></tr>
     {{range .Txns}}
     <tr {{if .Ignored}}class="ign"{{end}}>
+      <td><input type="checkbox" class="rowsel" name="id" value="{{.ID}}" form="bulk" aria-label="Select this transaction"></td>
       <td class="mut" style="white-space:nowrap">{{.Date}}</td>
       <td class="grow"><div class="clamp" title="{{.Name}}">{{.Name}}</div></td>
       <td><div class="clamp acct" title="{{.Account}}">{{.Account}}</div></td>
@@ -122,7 +129,7 @@ button.small-btn{padding:1px 9px;font-size:12px}
         <form class="inline" method="post" action="/txn/flip"><input type="hidden" name="id" value="{{.ID}}"><button class="small-btn" title="{{if lt .Amount 0.0}}This is really money going out: make it a debit{{else}}This is really money coming in: make it a credit{{end}}">⇄ {{if lt .Amount 0.0}}Make debit{{else}}Make credit{{end}}</button></form>
       </td>
     </tr>
-    {{else}}<tr><td colspan="5" class="mut">{{if .NActive}}No transactions match these filters. <a href="{{.ClearURL}}">Clear all filters</a>.{{else}}No transactions yet. <a href="/import">Import a statement</a>{{if .PlaidReady}} or connect a bank above{{end}}.{{end}}</td></tr>{{end}}
+    {{else}}<tr><td colspan="6" class="mut">{{if .NActive}}No transactions match these filters. <a href="{{.ClearURL}}">Clear all filters</a>.{{else}}No transactions yet. <a href="/import">Import a statement</a>{{if .PlaidReady}} or connect a bank above{{end}}.{{end}}</td></tr>{{end}}
   </table>
   {{if gt .Pages 1}}<div class="pager" style="margin-top:12px">
     {{if .PrevURL}}<a href="{{.PrevURL}}"><button type="button">← Previous</button></a>{{else}}<span></span>{{end}}
@@ -200,6 +207,31 @@ button.small-btn{padding:1px 9px;font-size:12px}
     btn.setAttribute('aria-expanded', 'true');
     load(btn, panel, false);
   });
+})();
+</script>
+<script>
+// Tick boxes + bulk re-categorise bar (shift-click selects a range).
+(function () {
+  var bar = document.getElementById('bulk'), n = document.getElementById('bulkn'), all = document.getElementById('selall');
+  var boxes = Array.prototype.slice.call(document.querySelectorAll('.rowsel')), last = null;
+  function sync() {
+    var c = boxes.filter(function (b) { return b.checked; }).length;
+    n.textContent = c + ' selected';
+    bar.hidden = c === 0;
+    all.checked = c > 0 && c === boxes.length;
+    all.indeterminate = c > 0 && c < boxes.length;
+  }
+  boxes.forEach(function (b) {
+    b.addEventListener('click', function (ev) {
+      if (ev.shiftKey && last) {
+        var i = boxes.indexOf(b), j = boxes.indexOf(last);
+        boxes.slice(Math.min(i, j), Math.max(i, j) + 1).forEach(function (x) { x.checked = b.checked; });
+      }
+      last = b; sync();
+    });
+  });
+  all.addEventListener('change', function () { boxes.forEach(function (b) { b.checked = all.checked; }); sync(); });
+  document.getElementById('bulkclear').addEventListener('click', function () { boxes.forEach(function (b) { b.checked = false; }); sync(); });
 })();
 </script>
 <script>

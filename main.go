@@ -130,6 +130,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /link/exchange", a.linkExchange)
 	mux.HandleFunc("POST /sync", a.syncAll)
 	mux.HandleFunc("POST /txn/category", a.setCategory)
+	mux.HandleFunc("POST /txn/bulk-category", a.bulkCategory)
 	mux.HandleFunc("POST /rules", a.addRule)
 	mux.HandleFunc("POST /rules/delete", a.deleteRule)
 	mux.HandleFunc("POST /items/delete", a.deleteItem)
@@ -368,6 +369,42 @@ func (a *app) setCategory(w http.ResponseWriter, r *http.Request) {
 			}
 			q.Set("msg", msg+".")
 		}
+		dest = ref.Path + "?" + q.Encode()
+	}
+	http.Redirect(w, r, dest, http.StatusSeeOther)
+}
+
+// bulkCategory sets one category on every ticked transaction. Each is recorded as a manual edit;
+// the history/similar-merchant sweep runs once at the end rather than per row.
+func (a *app) bulkCategory(w http.ResponseWriter, r *http.Request) {
+	r.ParseForm()
+	cat := strings.TrimSpace(r.FormValue("category"))
+	ids := r.Form["id"]
+	if cat == "" || len(ids) == 0 {
+		fail(w, errBad, 400)
+		return
+	}
+	n := 0
+	for _, id := range ids {
+		before := a.categoryBefore(id)
+		res, err := a.db.Exec(`UPDATE transactions SET category=?, manual=1, confidence=100, cat_source='manual',
+			edited_seq=(SELECT COALESCE(MAX(edited_seq),0)+1 FROM transactions) WHERE plaid_txn_id=?`, cat, id)
+		if err != nil {
+			fail(w, err, 500)
+			return
+		}
+		if c, _ := res.RowsAffected(); c > 0 {
+			n++
+			a.logManualCategory(id, cat, "web", before)
+		}
+	}
+	if _, rerr := recategorize(a.db); rerr != nil {
+		log.Println("recategorize:", rerr)
+	}
+	dest := "/transactions"
+	if ref, err := url.Parse(r.Header.Get("Referer")); err == nil && ref.Path != "" {
+		q := ref.Query()
+		q.Set("msg", fmt.Sprintf("Set “%s” on %d transaction(s).", cat, n))
 		dest = ref.Path + "?" + q.Encode()
 	}
 	http.Redirect(w, r, dest, http.StatusSeeOther)
