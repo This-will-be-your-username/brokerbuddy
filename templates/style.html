@@ -1,4 +1,7 @@
 {{define "style"}}
+<link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+<link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
 <script>
 // Apply the saved theme before first paint so there is no flash. "auto" = follow the system.
 (function () { try { var t = localStorage.getItem('bb-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {} })();
