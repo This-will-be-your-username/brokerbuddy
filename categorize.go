@@ -105,23 +105,30 @@ func recategorizeAll(db *sql.DB) error {
 
 // recategorize returns how many transactions ended up with a different category.
 func recategorize(db *sql.DB) (int, error) {
-	plan, err := planRecategorize(db)
+	plan, err := planRecategorize(db, false) // only the rows that would change
 	if err != nil {
 		return 0, err
 	}
 	changed, ups := plan.Changed, plan.ups
-	tx, err := db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	for _, u := range ups {
-		if _, err := tx.Exec(`UPDATE transactions SET category=?, cat_source=?, confidence=?, reimb=? WHERE plaid_txn_id=?`, u.res.Cat, u.res.Src, u.res.Conf, boolInt(u.res.Reimb), u.id); err != nil {
+	if len(ups) > 0 {
+		tx, err := db.Begin()
+		if err != nil {
 			return 0, err
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
+		defer tx.Rollback()
+		st, err := tx.Prepare(`UPDATE transactions SET category=?, cat_source=?, confidence=?, reimb=? WHERE plaid_txn_id=?`)
+		if err != nil {
+			return 0, err
+		}
+		defer st.Close()
+		for _, u := range ups {
+			if _, err := st.Exec(u.res.Cat, u.res.Src, u.res.Conf, boolInt(u.res.Reimb), u.id); err != nil {
+				return 0, err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
 	}
 	if _, err := recomputeIgnored(db); err != nil { // categories feed the card-repayment rule
 		return changed, err
@@ -143,7 +150,11 @@ func (a *app) applyToSameMerchant(id, cat string) (int, error) {
 	if key == "" {
 		return 0, nil
 	}
-	rows, err := a.db.Query(`SELECT plaid_txn_id, name, merchant, amount, category, confidence FROM transactions WHERE manual=0 AND plaid_txn_id<>?`, id)
+	// The first descriptor word must appear in the text for the keys to be equal, so let SQLite
+	// discard everything else before any row is tokenised (words are a-z0-9 only: no LIKE wildcards).
+	first := strings.Fields(key)[0]
+	rows, err := a.db.Query(`SELECT plaid_txn_id, name, merchant, amount, category, confidence FROM transactions
+		WHERE manual=0 AND plaid_txn_id<>? AND instr(lower(name||' '||merchant), ?)>0`, id, first)
 	if err != nil {
 		return 0, err
 	}

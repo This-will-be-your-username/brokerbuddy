@@ -20,7 +20,9 @@ FROM alpine:3.20
 RUN apk add --no-cache ca-certificates tzdata su-exec && mkdir -p /data
 COPY --from=build /out/brokerbuddy /usr/local/bin/brokerbuddy
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/entrypoint.sh
-ENV HOME=/data PUID=1000 PGID=1000
+# GOMEMLIMIT is a soft cap: the Go runtime collects garbage harder as it nears it, so a small
+# container stays small. Override it with -e GOMEMLIMIT=... if you give the container more memory.
+ENV HOME=/data PUID=1000 PGID=1000 GOMEMLIMIT=256MiB
 WORKDIR /data
 # Your database and its key file live here: mount a volume so they survive the container.
 VOLUME ["/data"]

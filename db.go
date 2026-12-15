@@ -124,7 +124,12 @@ CREATE TABLE IF NOT EXISTS rules (
 `
 
 func openDB(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
+	// WAL: a commit appends to the log instead of rewriting pages through a rollback journal, and
+	// readers never wait on a writer. synchronous=NORMAL then syncs at checkpoints, not every commit
+	// (a power cut can lose the last few commits but never corrupts the file). The log is trimmed
+	// back to 32 MB after each checkpoint.
+	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"+
+		"&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=journal_size_limit(33554432)")
 	if err != nil {
 		return nil, err
 	}
@@ -142,6 +147,13 @@ func openDB(path string) (*sql.DB, error) {
 	db.Exec(`ALTER TABLE transactions ADD COLUMN reimb_override INTEGER NOT NULL DEFAULT 0`)
 	db.Exec(`ALTER TABLE transactions ADD COLUMN flipped INTEGER NOT NULL DEFAULT 0`) // 1 = the user reversed debit/credit
 	db.Exec(`ALTER TABLE accounts ADD COLUMN is_card INTEGER NOT NULL DEFAULT 0`)
+	// Indexes on columns that older databases only gain from the ALTERs above.
+	//  - edited_seq: every manual edit takes MAX(edited_seq)+1, which otherwise scans the whole table.
+	//  - account_id, date: the import duplicate check and the per-account views.
+	//  - ignored rows: the "ignored" counts; the partial index only holds the (few) ignored rows.
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_txn_edited ON transactions(edited_seq)`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_txn_account_date ON transactions(account_id, date)`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_txn_ignored ON transactions(account_id) WHERE ignored=1`)
 	db.Exec(`UPDATE transactions SET confidence=100, cat_source='manual' WHERE manual=1 AND confidence<100`)
 	return db, nil
 }

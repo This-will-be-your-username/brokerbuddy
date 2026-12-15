@@ -11,20 +11,39 @@ import (
 // Amount ...", and (from PDF statements) page-footer text such as "Copyright © 2026 ... Banking
 // Corporation". cleanText removes that before a description is matched against merchants, so the
 // same shop looks the same however it was paid. Stored descriptions are not changed.
-var noiseRes = []*regexp.Regexp{
+// Each pattern is paired with literal text it cannot match without (any one of them, compared
+// case-insensitively), so the regexp engine only runs on the rare description that could match.
+var noiseRes = []struct {
+	re   *regexp.Regexp
+	need []string
+}{
 	// "<some merchant> CRED VOUCHER <the real payee>": only the text after the marker says who was paid.
-	regexp.MustCompile(`(?i)^.*\bcred(it)?\s+voucher\b`),
-	regexp.MustCompile(`(?i)[-–]\s*(visa|mastercard|eftpos|visa debit)?\s*(purchase|payment|refund)\b`), // "- Visa Purchase"
-	regexp.MustCompile(`(?i)[-–]\s*direct (debit|credit)\b`),                                            // "- Direct Debit"
-	regexp.MustCompile(`(?i)\breceipt\s*\d[\d\s]*`),                                                     // "Receipt 139006 105"
-	regexp.MustCompile(`(?i)foreign\s*curr\w*.*$`),                                                      // "Foreign Currency Amount: USD 9.99"
-	regexp.MustCompile(`(?i)(copyright|©).*$`),                                                          // page footer
-	regexp.MustCompile(`(?i)\b(westpac|commonwealth|anz|nab|ing)\s+banking\b.*$`),                       // footer text
+	{regexp.MustCompile(`(?i)^.*\bcred(it)?\s+voucher\b`), []string{"voucher"}},
+	{regexp.MustCompile(`(?i)[-–]\s*(visa|mastercard|eftpos|visa debit)?\s*(purchase|payment|refund)\b`), []string{"-", "–"}}, // "- Visa Purchase"
+	{regexp.MustCompile(`(?i)[-–]\s*direct (debit|credit)\b`), []string{"-", "–"}},                                            // "- Direct Debit"
+	{regexp.MustCompile(`(?i)\breceipt\s*\d[\d\s]*`), []string{"receipt"}},                                                    // "Receipt 139006 105"
+	{regexp.MustCompile(`(?i)foreign\s*curr\w*.*$`), []string{"foreign"}},                                                     // "Foreign Currency Amount: USD 9.99"
+	{regexp.MustCompile(`(?i)(copyright|©).*$`), []string{"copyright", "©"}},                                                  // page footer
+	{regexp.MustCompile(`(?i)\b(westpac|commonwealth|anz|nab|ing)\s+banking\b.*$`), []string{"banking"}},                      // footer text
 }
 
 func cleanText(s string) string {
-	for _, re := range noiseRes {
-		s = re.ReplaceAllString(s, " ")
+	low := strings.ToLower(s)
+	for _, n := range noiseRes {
+		hit := false
+		for _, w := range n.need {
+			if strings.Contains(low, w) {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			continue
+		}
+		if t := n.re.ReplaceAllString(s, " "); t != s {
+			s = t
+			low = strings.ToLower(s)
+		}
 	}
 	return s
 }

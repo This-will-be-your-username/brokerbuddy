@@ -1,7 +1,6 @@
 package main
 
 import (
-	"regexp"
 	"sort"
 	"strings"
 )
@@ -89,6 +88,8 @@ type dictEntry struct {
 	pat, compact string
 	cat          string
 	words        int
+	padded       string // " pat ": whole-word test without building the string on every lookup
+	income       bool   // an income category: credits only
 }
 
 var dict = func() []dictEntry {
@@ -100,7 +101,7 @@ var dict = func() []dictEntry {
 				if p == "" {
 					continue
 				}
-				out = append(out, dictEntry{p, strings.ReplaceAll(p, " ", ""), cat, strings.Count(p, " ") + 1})
+				out = append(out, dictEntry{p, strings.ReplaceAll(p, " ", ""), cat, strings.Count(p, " ") + 1, " " + p + " ", isIncomeCat(cat)})
 			}
 		}
 	}
@@ -117,10 +118,23 @@ var dict = func() []dictEntry {
 	return out
 }()
 
-var nonAlnum = regexp.MustCompile(`[^a-z0-9]+`)
-
+// norm lower-cases s and collapses every run of characters other than a-z and 0-9 into one space
+// (trimmed). Hand-rolled: it runs several times per transaction and a regexp was a hot spot.
 func norm(s string) string {
-	return strings.TrimSpace(nonAlnum.ReplaceAllString(strings.ToLower(s), " "))
+	s = strings.ToLower(s)
+	b := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+			b = append(b, c)
+		} else if n := len(b); n > 0 && b[n-1] != ' ' {
+			b = append(b, ' ')
+		}
+	}
+	if n := len(b); n > 0 && b[n-1] == ' ' {
+		b = b[:n-1]
+	}
+	return string(b)
 }
 
 func isIncomeCat(c string) bool { return groupOf[c] == gIncome }
@@ -131,10 +145,10 @@ func dictLookup(text string, amount float64) (cat, phrase string, glued, ok bool
 	t := " " + text + " "
 	compact := strings.ReplaceAll(text, " ", "")
 	for _, e := range dict { // sorted longest-first, so first hit is best
-		if amount > 0 && isIncomeCat(e.cat) {
+		if amount > 0 && e.income {
 			continue
 		}
-		whole := strings.Contains(t, " "+e.pat+" ")
+		whole := strings.Contains(t, e.padded)
 		if whole || (len(e.compact) >= 7 && strings.Contains(compact, e.compact)) {
 			cat := e.cat
 			if cat == "Rent" && amount < 0 {

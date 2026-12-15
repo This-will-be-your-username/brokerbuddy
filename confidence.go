@@ -165,33 +165,34 @@ type histEx struct {
 // learned): guesses are never used as evidence for further guesses.
 type history struct{ ex []histEx }
 
-func tokWeights(n int) []float64 {
-	w := make([]float64, n)
-	for i := range w {
-		w[i] = 1 / float64(int(1)<<uint(min(i, 3)))
-	}
-	return w
-}
+// tokWeight is the weight of the i-th descriptor word: 1, 1/2, 1/4, then 1/8 for the rest.
+func tokWeight(i int) float64 { return 1 / float64(int(1)<<uint(min(i, 3))) }
 
 // similarity is a weighted Dice score over descriptor words (earlier words, the brand, count more).
+// It runs against every history example, so it allocates nothing for the usual (<= 8 word) case.
 func similarity(a, b []string) float64 {
 	if len(a) == 0 || len(b) == 0 {
 		return 0
 	}
-	wa, wb := tokWeights(len(a)), tokWeights(len(b))
-	used := make([]bool, len(b))
-	var m, sa, sb float64
-	for _, w := range wa {
-		sa += w
+	var buf [8]bool
+	used := buf[:0]
+	if len(b) <= len(buf) {
+		used = buf[:len(b)]
+	} else {
+		used = make([]bool, len(b))
 	}
-	for _, w := range wb {
-		sb += w
+	var m, sa, sb float64
+	for i := range a {
+		sa += tokWeight(i)
+	}
+	for j := range b {
+		sb += tokWeight(j)
 	}
 	for i, x := range a {
 		for j, y := range b {
 			if !used[j] && tokEq(x, y) {
 				used[j] = true
-				m += min(wa[i], wb[j])
+				m += min(tokWeight(i), tokWeight(j))
 				break
 			}
 		}
@@ -279,11 +280,12 @@ func (c *classifier) classifyBase(name, merchant, hint string, amount float64) r
 			return result{r.Category, "rule", 95, false}
 		}
 	}
-	lcat, strong, lok := c.learn.match(name, merchant, amount)
+	text := norm(cleanText(name + " " + merchant)) // how it was paid is not who was paid
+	toks := tokensOfNorm(text)                     // cleaned once, shared by the steps below
+	lcat, strong, lok := c.learn.matchToks(toks, amount)
 	if lok && strong {
 		return result{lcat, "learned", 90, false} // you categorised this merchant before: beats the built-in list
 	}
-	text := norm(cleanText(name + " " + merchant)) // how it was paid is not who was paid
 	if amount > 0 && reAirTicket.MatchString(text) {
 		return result{"Travel & Holidays", "builtin", 85, false} // airline ticket number
 	}
@@ -309,7 +311,6 @@ func (c *classifier) classifyBase(name, merchant, hint string, amount float64) r
 	if cat, ok := pfcMap[hint]; ok && !(isIncomeCat(cat) && amount > 0) {
 		return result{cat, "hint", 50, false}
 	}
-	toks := descriptorTokens(name + " " + merchant)
 	if cat, ok := fuzzyBrand(toks, amount); ok {
 		return result{cat, "fuzzy", 52, false}
 	}

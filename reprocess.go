@@ -14,11 +14,18 @@ import (
 // Transactions you confirmed yourself, and their ids, dates and amounts, are never touched.
 
 type upd struct {
-	id      string
-	name    string
-	oldCat  string
-	oldConf int
-	res     result
+	id       string
+	name     string
+	oldCat   string
+	oldConf  int
+	oldSrc   string
+	oldReimb bool
+	res      result
+}
+
+// differs reports whether writing res would change the stored row at all.
+func (u upd) differs() bool {
+	return u.res.Cat != u.oldCat || u.res.Src != u.oldSrc || u.res.Conf != u.oldConf || u.res.Reimb != u.oldReimb
 }
 
 type recatPlan struct {
@@ -27,31 +34,37 @@ type recatPlan struct {
 	Total   int // transactions examined (not set by hand)
 }
 
-func planRecategorize(db *sql.DB) (*recatPlan, error) {
+// planRecategorize classifies every transaction you haven't set by hand. With keepAll the plan
+// holds every one (the preview report counts them by confidence level); without it, only the
+// rows whose stored result would actually change, which is all recategorize needs to write.
+func planRecategorize(db *sql.DB, keepAll bool) (*recatPlan, error) {
 	cl, err := newClassifier(db)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Query(`SELECT plaid_txn_id, name, merchant, plaid_category, amount, category, confidence, reimb_override FROM transactions WHERE manual=0`)
+	rows, err := db.Query(`SELECT plaid_txn_id, name, merchant, plaid_category, amount, category, confidence, reimb_override, cat_source, reimb FROM transactions WHERE manual=0`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	p := &recatPlan{}
 	for rows.Next() {
-		var id, n, m, pc, oldCat string
+		var id, n, m, pc, oldCat, oldSrc string
 		var amt float64
-		var oldConf, over int
-		if err := rows.Scan(&id, &n, &m, &pc, &amt, &oldCat, &oldConf, &over); err != nil {
+		var oldConf, over, oldReimb int
+		if err := rows.Scan(&id, &n, &m, &pc, &amt, &oldCat, &oldConf, &over, &oldSrc, &oldReimb); err != nil {
 			return nil, err
 		}
 		r := cl.classifyFullWith(n, m, pc, amt, over)
+		p.Total++
 		if r.Cat != oldCat {
 			p.Changed++
 		}
-		p.ups = append(p.ups, upd{id, n, oldCat, oldConf, r})
+		u := upd{id, n, oldCat, oldConf, oldSrc, oldReimb == 1, r}
+		if keepAll || u.differs() {
+			p.ups = append(p.ups, u)
+		}
 	}
-	p.Total = len(p.ups)
 	return p, rows.Err()
 }
 
@@ -102,7 +115,7 @@ func reprocess(db *sql.DB, apply bool) (*reprocessReport, error) {
 	} else {
 		db.QueryRow(`SELECT COUNT(*) FROM transactions WHERE name LIKE '%opyright%' OR name LIKE '%©%'`).Scan(&rep.NamesCleaned)
 	}
-	plan, err := planRecategorize(db)
+	plan, err := planRecategorize(db, true)
 	if err != nil {
 		return nil, err
 	}

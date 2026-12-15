@@ -28,9 +28,13 @@ type learner struct{ ex []example }
 var stateCodes = map[string]bool{"nsw": true, "vic": true, "qld": true, "wa": true, "sa": true, "tas": true, "act": true, "nt": true}
 
 // descriptorTokens extracts the identifying words of a bank narrative.
-func descriptorTokens(s string) []string {
+func descriptorTokens(s string) []string { return tokensOfNorm(norm(cleanText(s))) }
+
+// tokensOfNorm is descriptorTokens for text that has already been through norm(cleanText(...)),
+// so a caller that needs both doesn't clean the same description twice.
+func tokensOfNorm(text string) []string {
 	var kept []string
-	for _, t := range strings.Fields(norm(cleanText(s))) {
+	for _, t := range strings.Fields(text) {
 		if stateCodes[t] { // "... NEWTOWN NSW": state ends the descriptor; the word before it is the suburb
 			if len(kept) >= 2 {
 				kept = kept[:len(kept)-1]
@@ -56,11 +60,11 @@ func descriptorTokens(s string) []string {
 
 func levenshtein(a, b string) int {
 	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1) // two rows, swapped, instead of a new row per letter
 	for j := range prev {
 		prev[j] = j
 	}
 	for i := 1; i <= len(a); i++ {
-		cur := make([]int, len(b)+1)
 		cur[0] = i
 		for j := 1; j <= len(b); j++ {
 			cost := 1
@@ -69,7 +73,7 @@ func levenshtein(a, b string) int {
 			}
 			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
 		}
-		prev = cur
+		prev, cur = cur, prev
 	}
 	return prev[len(b)]
 }
@@ -143,7 +147,14 @@ func (l *learner) match(name, merchant string, amount float64) (string, bool, bo
 	if l == nil || len(l.ex) == 0 {
 		return "", false, false
 	}
-	toks := descriptorTokens(name + " " + merchant)
+	return l.matchToks(descriptorTokens(name+" "+merchant), amount)
+}
+
+// matchToks is match for a description already reduced to its descriptor words.
+func (l *learner) matchToks(toks []string, amount float64) (string, bool, bool) {
+	if l == nil || len(l.ex) == 0 {
+		return "", false, false
+	}
 	if len(toks) == 0 {
 		return "", false, false
 	}
